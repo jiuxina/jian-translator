@@ -47,28 +47,46 @@
     };
   }
 
-  function request(url, payload, options) {
+  async function request(url, payload, options) {
     options = options || {};
     var checkRepetition = repetitionGuard(options.sourceText);
     var started = performance.now(), firstAt = 0, collected = '', usage = null;
     var finishReason = null, terminal = false, timer = 0, reader = null, timedOut = false;
     var controller = new AbortController();
     var signal = options.signal;
-    var rejectAbort;
-    var aborted = new Promise(function (_, reject) { rejectAbort = reject; });
+    var cancellationError = null, rejectPending = null;
     function abortError() { var error = new Error('已取消'); error.name = 'AbortError'; return error; }
-    function abort() { controller.abort(); rejectAbort(abortError()); }
+    function interrupt(error) {
+      if (cancellationError) return;
+      cancellationError = error;
+      controller.abort();
+      if (rejectPending) rejectPending(error);
+    }
+    function abort() { interrupt(abortError()); }
     if (signal) signal.addEventListener('abort', abort, { once: true });
     if (signal && signal.aborted) abort();
     function arm(ms) {
       clearTimeout(timer);
       timer = setTimeout(function () {
         timedOut = true;
-        controller.abort();
-        rejectAbort(new Error('请求超时，请重试'));
+        interrupt(new Error('请求超时，请重试'));
       }, ms);
     }
-    function wait(promise) { return Promise.race([promise, aborted]); }
+    // Only the current fetch/body read needs a cancellation callback. Reusing
+    // one pending Promise in a race would retain a reaction for every chunk.
+    function wait(promise) {
+      return new Promise(function (resolve, reject) {
+        function finish(error, value) {
+          if (rejectPending === cancel) rejectPending = null;
+          if (error) reject(error);
+          else resolve(value);
+        }
+        function cancel(error) { finish(error); }
+        rejectPending = cancel;
+        Promise.resolve(promise).then(function (value) { finish(null, value); }, cancel);
+        if (cancellationError) cancel(cancellationError);
+      });
+    }
     function accept(json) {
       if (json.error) throw new Error(json.error.message || String(json.error) || '服务返回错误');
       var choice = json.choices && json.choices[0];
@@ -92,16 +110,20 @@
       return { text: collected, usage: usage, ms: performance.now() - started,
         firstMs: firstAt ? firstAt - started : 0, finishReason: finishReason };
     }
-    arm(options.connectTimeoutMs || 30000);
-    return wait(fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload), signal: controller.signal })).then(function (response) {
+    try {
+      if (cancellationError) throw cancellationError;
+      arm(options.connectTimeoutMs || 30000);
+      var response = await wait(fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload), signal: controller.signal }));
       arm(options.idleTimeoutMs || 60000);
-      if (!response.ok) return wait(response.text()).then(function (body) {
+      if (!response.ok) {
+        var body = await wait(response.text());
         throw new Error(options.describeError ? options.describeError(response.status, body) : 'HTTP ' + response.status);
-      });
+      }
       var contentType = response.headers && response.headers.get('content-type') || '';
       if (/application\/json/i.test(contentType) || !response.body || typeof response.body.getReader !== 'function') {
-        return wait(response.json()).then(function (json) { accept(json); return result(); });
+        accept(await wait(response.json()));
+        return result();
       }
       reader = response.body.getReader();
       var decoder = new TextDecoder(), buffer = '', data = [], eventName = '';
@@ -143,28 +165,26 @@
         buffer = buffer.slice(begin);
         if (eof) { if (buffer) line(buffer); buffer = ''; dispatch(); }
       }
-      function pump() {
-        return wait(reader.read()).then(function (chunk) {
-          if (chunk.done) { buffer += decoder.decode(); drain(true); return result(); }
-          arm(options.idleTimeoutMs || 60000);
-          buffer += decoder.decode(chunk.value, { stream: true });
-          drain(false);
-          if (terminal) return result();
-          return pump();
-        });
+      while (true) {
+        var chunk = await wait(reader.read());
+        if (chunk.done) { buffer += decoder.decode(); drain(true); return result(); }
+        arm(options.idleTimeoutMs || 60000);
+        buffer += decoder.decode(chunk.value, { stream: true });
+        drain(false);
+        if (terminal) return result();
       }
-      return pump();
-    }).catch(function (error) {
+    } catch (error) {
       if (timedOut) throw new Error('请求超时，请重试');
       throw error;
-    }).finally(function () {
+    } finally {
       clearTimeout(timer);
+      rejectPending = null;
       if (signal) signal.removeEventListener('abort', abort);
       if (reader) {
         try { var cancelled = reader.cancel(); if (cancelled && cancelled.catch) cancelled.catch(function () {}); } catch (_) {}
       }
       controller.abort();
-    });
+    }
   }
   root.ItTranslationStream = Object.freeze({ request: request });
 })(typeof window !== 'undefined' ? window : globalThis);

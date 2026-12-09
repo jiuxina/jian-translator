@@ -18,6 +18,7 @@ const openSettings = section('    window.__itOpenSettings = function (source)', 
 const enableControls = section('    function enableControls(enabled)', '    function close()');
 const resetSettings = section("      if (e.target.closest && e.target.closest('[data-reset-section]'))",
   "      if (e.target.closest && e.target.closest('#it-pref-pick-background'))");
+const snapshotHelpers = section('  function copyObject(', '  function enumValue(');
 const currentTarget = { enabled: true, target_path: 'C:\\Apps\\笺 B.exe', target_exists: true, target_is_current: true };
 const otherTarget = { ...currentTarget, target_path: 'C:\\Apps\\笺 A.exe', target_is_current: false };
 const disabled = { enabled: false, target_path: null, target_exists: false, target_is_current: false };
@@ -67,13 +68,12 @@ function fixture({ mac = false } = {}) {
     DEFAULT_PREFERENCES: preferences, DEFAULT_SETTINGS: { ...settings, auto_start: false },
     settingsLoaded: true, settingsSeq: 1, settingsOpening: null, sectionTransitionPhase: '',
     settingsSaving: false, settingsDirty: false, persistenceFailure: '',
-    persistenceTimer: 0, persistenceRevision: 0, persistedSettingsJson: '',
+    persistenceTimer: 0, persistenceRevision: 0, persistedSettings: null,
     autostartStatus: null, autostartError: '', autostartBusy: false,
     autostartSequence: 0, autostartPending: null,
     activePreferences: preferences, activeSection: 'desktop', shownSection: 'desktop',
     backgroundState: [], returnFocus: null, settingsOrigin: null,
     scheduleAppUpdateCheck: null, PREFERENCES_KEY: 'synthetic',
-    copyObject: (value) => JSON.parse(JSON.stringify(value)),
     settingsFromSaved: (value) => structuredClone(value || settings),
     readSavedPreferences: () => preferences,
     cancelPreferencePreview() {}, closeSelect() {}, cancelSettingsSectionTransition() {},
@@ -88,7 +88,7 @@ function fixture({ mac = false } = {}) {
   });
   function $(id) { return element(id); }
   function on(target, event, handler) { handlers.set(`${target.id}:${event}`, handler); }
-  vm.runInContext(`${statusFunctions}\n${persistenceFunctions}\n${enableControls}\n${autostartEvents}\n${openSettings}`, context);
+  vm.runInContext(`${snapshotHelpers}\n${statusFunctions}\n${persistenceFunctions}\n${enableControls}\n${autostartEvents}\n${openSettings}`, context);
   return {
     context, calls, notices, element, classes,
     run(code) { return vm.runInContext(code, context); },

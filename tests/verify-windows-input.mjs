@@ -62,15 +62,15 @@ for (let retry = 0; retry < 4; retry++) vm.runInContext(selectionEval, context);
 assert.equal(calls, 1, 'Acknowledged retry never re-enters the translation handler');
 assert.equal(context.window.input, 'newer manual edit', 'Acknowledged retry preserves newer manual input');
 
-const clipboardDeliveryStart = source.indexOf('"(function(payload,id){{', source.indexOf('fn run_clipboard_translate('));
-const clipboardDeliveryEnd = source.indexOf('\n        );', clipboardDeliveryStart);
-assert.ok(clipboardDeliveryStart >= 0 && clipboardDeliveryEnd > clipboardDeliveryStart,
+const clipboardForward = source.slice(source.indexOf('fn read_clipboard_for_translation('),
+  source.indexOf('\n#[tauri::command]\npub fn it_get_settings()'));
+const clipboardPrefix = clipboardForward.match(/script\.extend_from_slice\(\s*b"([\s\S]*?)"\s*\);/);
+const clipboardSuffix = clipboardForward.match(/script\.extend_from_slice\(format!\("([^"]*)"\)\.as_bytes\(\)\);/);
+assert.ok(clipboardPrefix && clipboardSuffix,
   'Native clipboard delivery script is extractable');
-const clipboardDeliveryLiteral = source.slice(clipboardDeliveryStart, clipboardDeliveryEnd).trim();
-const clipboardDelivery = JSON.parse(clipboardDeliveryLiteral.replace(/\\\n\s*/g, ''))
-  .replaceAll('{{', '{').replaceAll('}}', '}')
-  .replace('{payload}', JSON.stringify({ text: '', image: 'data:image/png;base64,c3ludGhldGlj' }))
-  .replace('{id}', '43');
+const clipboardDelivery = clipboardPrefix[1].replace(/\\\n\s*/g, '') +
+  JSON.stringify({ text: '', image: 'data:image/png;base64,c3ludGhldGlj' }) +
+  clipboardSuffix[1].replace('{id}', '43');
 const deliveryContext = vm.createContext({ window: {} });
 vm.runInContext(clipboardDelivery, deliveryContext);
 assert.deepEqual(JSON.parse(JSON.stringify(deliveryContext.window.__itPendingSelection)), {

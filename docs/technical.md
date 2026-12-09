@@ -156,6 +156,18 @@ versionCode `12`。`node tests/verify-mobile-actions.mjs` 的 **8/8** 合成检�
 `verify-android-ime` 还需要 JDK 17 的 `javac` / `java`，使用合成平台替身，不依赖 Android SDK 或真实设备。
 性能优化的实现、前后测量与复现方式见 [性能优化记录](performance.md)。
 
+不启动浏览器和原生工具链的完整可移植离线验证使用：
+
+```powershell
+node scripts/verify-release.mjs
+python -X utf8 tests/verify-desktop-patch.py
+```
+
+前者先生成 macOS 共享悬浮窗及网页资源清单，再运行全部可移植 Node 回归，包括流式等待、
+图片回收、设置快照和悬浮窗生命周期四项内存检查。运行前需将 `web/` 的七项共享资源同步
+到 `android/app/src/main/assets/`。结果保存至 `.build/audit-release-verification.json`。
+这组检查不运行 Chrome、Rust、JDK 或实际剪贴板，不代表原生打包和设备验收。
+
 ```powershell
 node tests/serve-preview.mjs web 8899
 ```

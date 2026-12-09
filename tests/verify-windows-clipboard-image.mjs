@@ -14,6 +14,10 @@ const layout = source.slice(source.indexOf('fn clipboard_image_layout('), source
 const base64 = source.slice(source.indexOf('fn clipboard_image_base64('), source.indexOf('\nfn clipboard_bitmap_file('));
 const bitmap = source.slice(source.indexOf('fn clipboard_bitmap_file('), source.indexOf('\nfn clipboard_png_data_url('));
 const png = source.slice(source.indexOf('fn clipboard_png_data_url('), source.indexOf('\n#[cfg(target_os = "windows")]\nfn read_open_clipboard_png'));
+const lockedPng = source.slice(source.indexOf('fn read_open_clipboard_png('),
+  source.indexOf('\n#[cfg(target_os = "windows")]\nfn read_open_clipboard_bitmap'));
+const imageContent = source.slice(source.indexOf('fn clipboard_image_content('),
+  source.indexOf('\n#[cfg(target_os = "windows")]\nfn read_open_clipboard_png'));
 
 assert.match(source, /MAX_CLIPBOARD_IMAGE_BYTES:\s*usize\s*=\s*32\s*\*\s*1024\s*\*\s*1024/);
 assert.match(layout, /checked_mul\(3\)/);
@@ -21,12 +25,21 @@ assert.match(layout, /checked_add\(3\)/, 'DIB row stride is DWORD-aligned using 
 assert.match(layout, /checked_mul\(height as usize\)/);
 assert.match(layout, /MAX_CLIPBOARD_IMAGE_DIMENSION/);
 assert.match(base64, /ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\+\//);
+assert.match(base64, /String::with_capacity\(prefix\.len\(\) \+ bytes\.len\(\)\.div_ceil\(3\) \* 4\)/,
+  'The data URL prefix and base64 body use one pre-sized allocation');
+assert.match(base64, /encoded\.push_str\(prefix\)/);
 assert.match(bitmap, /bmp\[\.\.2\]\.copy_from_slice\(b"BM"\)/);
 assert.match(bitmap, /54u32\.to_le_bytes\(\)/);
 assert.match(bitmap, /24u16\.to_le_bytes\(\)/);
 assert.match(bitmap, /\(\-height\)\.to_le_bytes\(\)/, 'Top-down 24-bit BMP header matches GetDIBits output');
 assert.match(png, /\\x89PNG\\r\\n\\x1a\\n/);
 assert.match(png, /b"IHDR"/);
+assert.doesNotMatch(lockedPng, /\.to_vec\(\)/, 'The locked PNG is encoded without copying the full source allocation');
+assert.ok(lockedPng.indexOf('clipboard_png_data_url(bytes)') < lockedPng.indexOf('GlobalUnlock(handle)'),
+  'The borrowed PNG is fully encoded before its clipboard allocation is unlocked');
+assert.match(imageContent, /Value::String\(image\)/,
+  'The data URL moves directly into JSON rather than being serialized into another image string');
+assert.doesNotMatch(reader, /png\.as_ref\(\)/, 'PNG success consumes its owned data URL');
 assert.match(reader, /RegisterClipboardFormatW/);
 assert.ok(reader.indexOf('read_open_clipboard_png') < reader.indexOf('read_open_clipboard_bitmap'),
   'PNG is preferred over the synthesized bitmap fallback');

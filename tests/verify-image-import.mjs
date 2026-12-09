@@ -66,12 +66,34 @@ function fixture(withProductionPreview = false) {
     pending,
     decodes,
     translations,
+    paste: (file) => handlers.get('src:paste')({
+      clipboardData: { items: [{ type: 'image/png', getAsFile: () => file }] },
+      preventDefault() {}
+    }),
     clipboard: (content, id) => context.window.__itTranslateClipboard(content, id),
     beginClipboard: id => context.window.__itBeginClipboardTranslation(id),
     element,
     click: (id) => handlers.get(`${id}:click`)(),
     replace: (image) => context.setImage(image),
   };
+}
+
+for (const action of ['btn-clear', 'img-del']) {
+  const test = fixture(), file = { kind: 'synthetic-file' };
+  test.paste(file);
+  assert.equal(test.decodes[0].image, file, 'Pasted files go directly to image preparation');
+  test.click(action);
+  test.decodes[0].done('synthetic-delayed-paste');
+  assert.equal(test.state.image, null, `${action} wins over delayed pasted-image decoding`);
+}
+
+{
+  const test = fixture(), file = { kind: 'synthetic-file' };
+  test.paste(file);
+  test.decodes[0].done('synthetic-prepared-paste');
+  assert.equal(test.state.image, 'synthetic-prepared-paste', 'Uninterrupted pasted files still display');
+  test.decodes[0].done('synthetic-duplicate-paste');
+  assert.equal(test.state.image, 'synthetic-prepared-paste', 'A pasted image is accepted only once');
 }
 
 {

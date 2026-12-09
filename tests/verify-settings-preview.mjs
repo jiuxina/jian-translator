@@ -167,7 +167,7 @@ function settingsFixture({ desktop = false } = {}) {
     sectionPaintTarget: '', sectionTransitionPhase: '', sectionTransitionSeq: 0,
     sectionTransitionFrame: 0, sectionTransitionTimer: 0, sectionPreparation: null,
     settingsDirty: false, persistenceTimer: 0, persistenceRevision: 0,
-    persistenceFailure: '', persistedSettingsJson: '', settingsLoaded: true,
+    persistenceFailure: '', persistedSettings: null, settingsLoaded: true,
     applyPreferences: (preferences) => snapshots.push(JSON.parse(JSON.stringify(preferences))),
     updatePopupPreview: () => counts.popup++,
     fill: () => counts.fill++,

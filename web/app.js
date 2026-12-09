@@ -309,6 +309,7 @@
     try { localStorage.removeItem(key); } catch (_) {}
     try { sessionStorage.removeItem(key); } catch (_) {}
   }
+  var desktopImageInput = null;
   var Bridge = {
     isDesktop: PLATFORM === 'desktop',
     isMac: !!(window.__JIAN_DESKTOP__ && window.__JIAN_DESKTOP__.platform === 'darwin'),
@@ -355,21 +356,29 @@
         } catch (e) { toast('无法打开相册', true); }
         return;
       }
-      var input = document.createElement('input');
-      input.type = 'file';
-      input.accept = 'image/*';
-      input.style.display = 'none';
-      document.body.appendChild(input);
-      input.addEventListener('change', function () {
+      if (!desktopImageInput) {
+        desktopImageInput = document.createElement('input');
+        desktopImageInput.type = 'file';
+        desktopImageInput.accept = 'image/*';
+        desktopImageInput.style.display = 'none';
+      }
+      var input = desktopImageInput;
+      function cleanup() {
+        input.onchange = null;
+        input.oncancel = null;
+        input.value = '';
+        if (input.remove) input.remove();
+      }
+      input.onchange = function () {
         var file = input.files && input.files[0];
-        input.remove();
+        cleanup();
         if (!file) return;
-        var reader = new FileReader();
-        reader.onload = function (ev) { shrinkImage(ev.target.result, onPicked); };
-        reader.onerror = function () { toast('读取图片失败', true); };
-        reader.readAsDataURL(file);
-      });
-      input.click();
+        shrinkImage(file, onPicked);
+      };
+      input.oncancel = cleanup;
+      input.value = '';
+      document.body.appendChild(input);
+      try { input.click(); } catch (e) { cleanup(); toast('无法打开图片选择器', true); }
     },
 
     /* 背景图：桌面存 localStorage，安卓走原生内部存储 */
@@ -393,28 +402,105 @@
   /* 供 Android 原生回填图片 */
   window.__itOnImage = function () {};
 
-  function shrinkImage(dataUrl, done, failed) {
-    function fail() {
-      if (failed) failed();
-      else done(dataUrl);
-    }
-    var img = new Image();
-    img.onload = function () {
+  function shrinkImage(source, done, failed) {
+    var isBlob = source && typeof source !== 'string';
+    var dataUrl = isBlob ? '' : source;
+    var objectUrl = '';
+    var image = new Image();
+    var canvas = null;
+    var reader = null;
+    var settled = false;
+    var fallbackStarted = false;
+    function releaseImage() {
+      image.onload = null;
+      image.onerror = null;
       try {
-        if (!img.width || !img.height) { fail(); return; }
-        var scale = Math.min(1, 1600 / Math.max(img.width, img.height));
-        var canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
+        if (image.removeAttribute) image.removeAttribute('src');
+        else image.src = '';
+      } catch (e) {}
+      if (canvas) {
+        canvas.width = 1;
+        canvas.height = 1;
+        canvas = null;
+      }
+      if (objectUrl) {
+        try { URL.revokeObjectURL(objectUrl); } catch (e) {}
+        objectUrl = '';
+      }
+    }
+    function releaseReader() {
+      if (!reader) return;
+      reader.onload = null;
+      reader.onerror = null;
+      reader = null;
+    }
+    function finish(value) {
+      if (settled) return;
+      settled = true;
+      releaseImage();
+      releaseReader();
+      done(value);
+    }
+    function fail() {
+      if (settled) return;
+      settled = true;
+      releaseImage();
+      releaseReader();
+      if (failed) failed();
+      else toast('读取图片失败', true);
+    }
+    function readSource(decode) {
+      if (typeof FileReader !== 'function') { fail(); return; }
+      try {
+        reader = new FileReader();
+        reader.onload = function (event) {
+          dataUrl = event && event.target && event.target.result || '';
+          releaseReader();
+          if (settled) return;
+          if (!dataUrl) { fail(); return; }
+          if (decode) load(dataUrl);
+          else finish(dataUrl);
+        };
+        reader.onerror = fail;
+        reader.readAsDataURL(source);
+      } catch (e) { fail(); }
+    }
+    function fallback() {
+      if (settled || fallbackStarted) return;
+      fallbackStarted = true;
+      releaseImage();
+      if (failed) fail();
+      else if (dataUrl || !isBlob) finish(dataUrl);
+      else readSource(false);
+    }
+    function load(value) {
+      try { image.src = value; }
+      catch (e) { fallback(); }
+    }
+    image.onload = function () {
+      if (settled || fallbackStarted) return;
+      var result;
+      try {
+        if (!image.width || !image.height) { fallback(); return; }
+        var scale = Math.min(1, 1600 / Math.max(image.width, image.height));
+        canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
         var context = canvas.getContext('2d');
         context.fillStyle = '#FFFFFF';
         context.fillRect(0, 0, canvas.width, canvas.height);
-        context.drawImage(img, 0, 0, canvas.width, canvas.height);
-        done(canvas.toDataURL('image/jpeg', 0.85));
-      } catch (e) { fail(); }
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        result = canvas.toDataURL('image/jpeg', 0.85);
+      } catch (e) { fallback(); return; }
+      finish(result);
     };
-    img.onerror = fail;
-    img.src = dataUrl;
+    image.onerror = fallback;
+    if (isBlob && typeof URL !== 'undefined' && URL.createObjectURL) {
+      try { objectUrl = URL.createObjectURL(source); } catch (e) {}
+    }
+    if (objectUrl) load(objectUrl);
+    else if (isBlob) readSource(true);
+    else load(dataUrl);
   }
 
   /* ---------------- 3. 语种选择 ---------------- */
@@ -955,7 +1041,26 @@
   };
 
   function copyObject(value) {
-    return JSON.parse(JSON.stringify(value));
+    // Settings contain JSON data. Copy containers while sharing immutable
+    // strings, so wallpaper bytes are not serialized for every UI snapshot.
+    if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(copyObject);
+    var result = {};
+    Object.keys(value).forEach(function (key) {
+      Object.defineProperty(result, key, { value: copyObject(value[key]),
+        enumerable: true, configurable: true, writable: true });
+    });
+    return result;
+  }
+
+  function settingsEqual(left, right) {
+    if (left === right) return true;
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object' ||
+        Array.isArray(left) !== Array.isArray(right)) return false;
+    var keys = Object.keys(left);
+    return keys.length === Object.keys(right).length && keys.every(function (key) {
+      return Object.prototype.hasOwnProperty.call(right, key) && settingsEqual(left[key], right[key]);
+    });
   }
 
   function enumValue(value, allowed, fallback) {
@@ -2342,10 +2447,8 @@
       payload = basePayload(state.model.text, plainPrompt(text, state.src, state.tgt), maxTokensFor(text));
     }
 
-    var buffer = '';
     chatStream(payload, function (chunk) {
       if (!taskCurrent(task)) return;
-      buffer += chunk;
       writer.push(chunk);
     }, task.controller.signal, text).then(function (result) {
       if (!taskCurrent(task)) return;
@@ -2380,14 +2483,9 @@
       var revision = ++imageImportRevision;
       var pending = readPendingTransfer('it-image-import');
       if (pending && pending.purpose === 'translation') removePendingTransfer('it-image-import');
-      var reader = new FileReader();
-      reader.onload = function (event) {
-        shrinkImage(event.target.result, function (dataUrl) {
-          if (revision === imageImportRevision) setImage(dataUrl);
-        });
-      };
-      reader.onerror = function () { if (revision === imageImportRevision) toast('读取图片失败', true); };
-      reader.readAsDataURL(file);
+      shrinkImage(file, function (dataUrl) {
+        if (revision === imageImportRevision) setImage(dataUrl);
+      });
     }
     on($('src'), 'paste', function (event) {
       var items = event.clipboardData && event.clipboardData.items;
@@ -2666,10 +2764,8 @@
       maxTokensFor(text)
     );
 
-    var buffer = '';
     chatStream(payload, function (chunk) {
       if (!taskCurrent(task)) return;
-      buffer += chunk;
       writer.push(chunk);
     }, task.controller.signal, text).then(function (result) {
       if (!taskCurrent(task)) return;
@@ -2766,14 +2862,12 @@
         maxTokensFor(chunk)
       );
 
-      var buffer = '';
       return chatStream(payload, function (delta) {
         if (!taskCurrent(task)) return;
-        buffer += delta;
         writer.push(delta);
       }, task.controller.signal, chunk).then(function (result) {
         if (!taskCurrent(task)) return;
-        done.push((result.text || buffer).trim());
+        done.push(result.text.trim());
         taskFor('doc').result = done.join('\n\n');
         index++;
         bar.style.width = Math.round(index / chunks.length * 100) + '%';
@@ -3586,7 +3680,7 @@
     var persistenceTimer = 0;
     var persistenceRevision = 0;
     var persistenceFailure = '';
-    var persistedSettingsJson = '';
+    var persistedSettings = null;
     var settingsOpening = null;
     var glassTarget = 'card';
     var activeSection = 'appearance';
@@ -4307,8 +4401,7 @@
       flushPreferencePreview();
       var submission = settingsPersistenceSnapshot();
       var revision = persistenceRevision;
-      var serialized = JSON.stringify(submission);
-      if (serialized === persistedSettingsJson && !persistenceFailure) {
+      if (settingsEqual(submission, persistedSettings) && !persistenceFailure) {
         settingsDirty = false;
         return;
       }
@@ -4321,7 +4414,7 @@
           persistenceFailure = error.message || String(error);
           toast('设置已应用，保存失败：' + persistenceFailure, true);
         } else {
-          persistedSettingsJson = serialized;
+          persistedSettings = submission;
           committedSettings = copyObject(submission);
           persistenceFailure = '';
           if (scheduleAppUpdateCheck) scheduleAppUpdateCheck();
@@ -4336,7 +4429,7 @@
         try {
           // A newer edit remains the live source of truth while an older
           // desktop write completes. Never copy old values back into the UI.
-          if (revision === persistenceRevision || serialized === JSON.stringify(settingsPersistenceSnapshot())) {
+          if (revision === persistenceRevision || settingsEqual(submission, settingsPersistenceSnapshot())) {
             localStorage.setItem(PREFERENCES_KEY, JSON.stringify(submission.preferences));
           }
           if (Bridge.isAndroid && window.NativeBridge &&
@@ -4595,7 +4688,7 @@
           if (seq !== settingsSeq || controller.signal.aborted) return;
           settingsState = settingsFromSaved(results[0], readSavedPreferences());
           committedSettings = copyObject(settingsState);
-          persistedSettingsJson = JSON.stringify(settingsPersistenceSnapshot());
+          persistedSettings = settingsPersistenceSnapshot();
           if (resetBackgroundOnOpen) settingsState.preferences.background.data = '';
           prepareAndReveal();
         }).catch(function (error) {
@@ -4604,7 +4697,7 @@
           toast('设置读取失败：' + error, true);
         });
       } else {
-        if (!persistedSettingsJson && !keepLiveSettings) persistedSettingsJson = JSON.stringify(settingsPersistenceSnapshot());
+        if (!persistedSettings && !keepLiveSettings) persistedSettings = settingsPersistenceSnapshot();
         prepareAndReveal();
       }
     };

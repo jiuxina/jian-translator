@@ -1616,7 +1616,14 @@ window.ItLiquidGlass.attach(document.getElementById('copy'), 'button');
     cancelOutputQueue();
     if (controller) { try { controller.abort(); } catch (e) {} controller = null; }
     clearTimeout(copyFeedbackTimer);
+    copyFeedbackTimer = 0;
     copy.disabled = true;
+    copy.textContent = '复制';
+    copy.title = '';
+    output.textContent = '';
+    meta.textContent = '';
+    badge.textContent = '';
+    window.__itPopupPayload = null;
     document.documentElement.removeAttribute('data-popup-present');
     document.documentElement.dataset.popupPhase = 'dismissed';
   };
@@ -2063,9 +2070,10 @@ fn clipboard_image_layout(width: i32, height: i32) -> Result<(usize, usize), Str
     Ok((stride, length))
 }
 
-fn clipboard_image_base64(bytes: &[u8]) -> String {
+fn clipboard_image_base64(bytes: &[u8], prefix: &str) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut encoded = String::with_capacity(prefix.len() + bytes.len().div_ceil(3) * 4);
+    encoded.push_str(prefix);
     for chunk in bytes.chunks(3) {
         let value = ((chunk[0] as u32) << 16)
             | ((chunk.get(1).copied().unwrap_or(0) as u32) << 8)
@@ -2111,14 +2119,23 @@ fn clipboard_png_data_url(bytes: &[u8]) -> Result<String, String> {
         return Err("剪贴板图片尺寸过大".to_string());
     }
     clipboard_image_layout(width as i32, height as i32)?;
-    Ok(format!("data:image/png;base64,{}", clipboard_image_base64(bytes)))
+    Ok(clipboard_image_base64(bytes, "data:image/png;base64,"))
+}
+
+#[cfg(target_os = "windows")]
+fn clipboard_image_content(image: String) -> serde_json::Value {
+    let mut content = serde_json::Map::new();
+    content.insert("text".to_string(), serde_json::Value::String(String::new()));
+    content.insert("image".to_string(), serde_json::Value::String(image));
+    serde_json::Value::Object(content)
 }
 
 #[cfg(target_os = "windows")]
 fn read_open_clipboard_png(format: u32) -> Result<String, String> {
     use windows_sys::Win32::System::DataExchange::GetClipboardData;
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-    // SAFETY: the caller owns the open clipboard. Only a bounded locked allocation is copied.
+    // SAFETY: the caller owns the open clipboard. Encoding only borrows the bounded
+    // allocation while locked, and the returned string owns its encoded bytes.
     unsafe {
         let handle = GetClipboardData(format);
         if handle.is_null() { return Err("无法读取剪贴板图片".to_string()); }
@@ -2128,9 +2145,10 @@ fn read_open_clipboard_png(format: u32) -> Result<String, String> {
         }
         let pointer = GlobalLock(handle);
         if pointer.is_null() { return Err("无法读取剪贴板图片".to_string()); }
-        let bytes = std::slice::from_raw_parts(pointer as *const u8, length).to_vec();
+        let bytes = std::slice::from_raw_parts(pointer as *const u8, length);
+        let image = clipboard_png_data_url(bytes);
         let _ = GlobalUnlock(handle);
-        clipboard_png_data_url(&bytes)
+        image
     }
 }
 
@@ -2167,7 +2185,7 @@ fn read_open_clipboard_bitmap() -> Result<String, String> {
         let _ = ReleaseDC(std::ptr::null_mut(), dc);
         if lines != details.bmHeight { return Err("剪贴板位图数据不完整".to_string()); }
         let bmp = clipboard_bitmap_file(details.bmWidth, details.bmHeight, &pixels)?;
-        Ok(format!("data:image/bmp;base64,{}", clipboard_image_base64(&bmp)))
+        Ok(clipboard_image_base64(&bmp, "data:image/bmp;base64,"))
     }
 }
 
@@ -2193,20 +2211,20 @@ fn read_clipboard_content() -> Result<serde_json::Value, String> {
         if !opened { return Err("系统剪贴板正被占用，请重试".to_string()); }
         let _guard = OpenClipboardGuard;
         let png_format = RegisterClipboardFormatW([80u16, 78, 71, 0].as_ptr());
-        let png = if png_format != 0 && IsClipboardFormatAvailable(png_format) != 0 {
-            Some(read_open_clipboard_png(png_format))
+        let png_error = if png_format != 0 && IsClipboardFormatAvailable(png_format) != 0 {
+            match read_open_clipboard_png(png_format) {
+                Ok(image) => return Ok(clipboard_image_content(image)),
+                Err(error) => Some(error),
+            }
         } else { None };
-        if let Some(Ok(image)) = png.as_ref() {
-            return Ok(serde_json::json!({ "text": "", "image": image }));
-        }
         // Windows synthesizes CF_BITMAP from the standard DIB/DIBV5 clipboard formats.
         if [CF_BITMAP, CF_DIB, CF_DIBV5].into_iter()
             .any(|format| IsClipboardFormatAvailable(format as u32) != 0)
         {
             return read_open_clipboard_bitmap()
-                .map(|image| serde_json::json!({ "text": "", "image": image }));
+                .map(clipboard_image_content);
         }
-        if let Some(Err(error)) = png { return Err(error); }
+        if let Some(error) = png_error { return Err(error); }
         Ok(serde_json::json!({ "text": read_open_clipboard_text(), "image": "" }))
     }
 }
@@ -2579,14 +2597,29 @@ fn read_clipboard_for_translation(app: AppHandle, id: u64, generation: u64) {
         if !popup_request_is_current(generation) {
             return;
         }
-        let payload = content.to_string();
-        let script = format!(
-            "(function(payload,id){{ \
+        let image_length = content.get("image").and_then(serde_json::Value::as_str)
+            .map_or(0, str::len);
+        let mut script = Vec::with_capacity(image_length + 512);
+        script.extend_from_slice(
+            b"(function(payload,id){ \
              if(String(window.__itClipboardTranslationAccepted)===String(id))return; \
              if(typeof window.__itTranslateClipboard==='function') \
-             {{ window.__itTranslateClipboard(payload,id); }} \
-             else {{ payload.id=id;payload.kind='clipboard';window.__itPendingSelection=payload; }} }})({payload},{id})"
+             { window.__itTranslateClipboard(payload,id); } \
+             else { payload.id=id;payload.kind='clipboard';window.__itPendingSelection=payload; } })("
         );
+        if let Err(error) = serde_json::to_writer(&mut script, &content) {
+            eprintln!("[IT] 编码剪贴板翻译内容失败：{error}");
+            return;
+        }
+        drop(content);
+        script.extend_from_slice(format!(",{id})").as_bytes());
+        let script = match String::from_utf8(script) {
+            Ok(script) => script,
+            Err(error) => {
+                eprintln!("[IT] 编码剪贴板翻译脚本失败：{error}");
+                return;
+            }
+        };
         let script = Arc::new(script);
         let callback_app = app.clone();
         let _ = app.run_on_main_thread(move || {
