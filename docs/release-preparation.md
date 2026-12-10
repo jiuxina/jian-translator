@@ -1,8 +1,38 @@
 # Release 准备记录
 
-## 当前版本：v2.4.5
+## 当前版本：v2.4.6
 
-### 当前阶段：v2.4.5 功能修复与发布说明准备（2026-11-22）
+### 当前阶段：v2.4.6 内存优化与发布准备（2026-12-10）
+
+前端、关于页、Windows 构建参数、macOS 包清单与锁文件统一为 `2.4.6`；Android 为
+versionName `2.4.6` / versionCode `13`。共享 `app.js` 缓存查询版本从内存优化阶段的
+`26` 递增至 `27`，`translation-stream.js?v=3`、`theme.css?v=23` 保持不变；七项网页资源
+同步到 Android。发布说明见 [v2.4.6](releases/v2.4.6.md)，实现与合成资源指标见
+[性能优化记录](performance.md)。
+
+本版包含流式等待订阅与重复译文缓冲清理、网页与桌面文件选择/粘贴的 File/Blob 直接解码
+与图片资源回收、取消选图节点复用、壁纸设置快照与去重减少序列化、Windows 剪贴板图片
+减少复制，以及关闭划词浮窗时清空文本和待绘制队列。Android 原生相册/相机导入流程保持
+不变；图片尺寸和质量、设置保存隔离、请求取消和旧结果归属继续保留。
+
+版本检查入口为 `node tests/verify-version-consistency.mjs`，发布准备器与触发标签检查入口为
+`node tests/verify-release-preparation.mjs`，均已通过。升版代码、资源和相关文档完成后，
+运行一次 `node scripts/verify-release.mjs`，便携离线门槛 **27/27** 通过；
+`python -B -X utf8 tests/verify-desktop-patch.py` **27/27** 通过，
+`node --check web/app.js`、`git diff --check` 及七项 Android 网页资源 SHA-256 一致性检查通过。
+前者准备了 macOS 共享悬浮窗脚本和资源清单，没有构建安装包。
+
+发布工作流已核对：`v*` 标签先通过版本门槛与离线回归，再构建 Windows EXE/MSI、macOS
+universal DMG/ZIP 和 Android Release APK；五项产物全部成功后，由准备器生成规范附件名、
+SHA-256 清单与发布文案。实际版本及标签从 `app/macos/package.json` 读取，目标标签为
+`v2.4.6`。Android 签名依赖仓库已有的两个签名 Secrets，本轮未读取其内容。
+
+本阶段只完成本地源码和发布说明准备，不创建或推送标签、不上传或发布远程 Release。
+本地未构建 2.4.6 安装包，不为历史二进制换版本名，也不提前生成新附件哈希；三端附件、
+签名和实际设备体验以标签构建与平台验收为准。推送 `v2.4.6` 标签会启动 GitHub Actions
+并在全部成功后直接发布正式 Release，因此当前保留为本地准备状态。
+
+### 历史：v2.4.5 功能修复与发布说明准备（2026-11-22）
 
 前端及关于页、Windows/macOS 构建版本统一为 `2.4.5`；Android 为 versionName `2.4.5` /
 versionCode `12`，macOS 包清单与锁文件同步。发布说明见 [v2.4.5](releases/v2.4.5.md)。
