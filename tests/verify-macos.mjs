@@ -81,9 +81,15 @@ assert.ok(hotkeyStart >= 0 && hotkeyEnd > hotkeyStart, 'Clipboard shortcut logic
 function clipboardFixture() {
   const popupFinishes = [];
   const popupRequests = [];
-  const main = { visible: false, minimized: false, minimizeCalls: 0,
-    isDestroyed: () => false, isVisible() { return this.visible; }, isFocused: () => false,
-    isMinimized() { return this.minimized; }, minimize() { this.minimized = true; this.minimizeCalls++; } };
+  const windowEvents = [];
+  const main = { visible: false, minimized: false, destroyed: false,
+    minimizeCalls: 0, restoreCalls: 0, focusCalls: 0,
+    isDestroyed() { return this.destroyed; }, isVisible() { return this.visible; }, isFocused: () => false,
+    isMinimized() { return this.minimized; },
+    minimize() { this.minimized = true; this.minimizeCalls++; windowEvents.push('minimize'); },
+    restore() { this.minimized = false; this.restoreCalls++; windowEvents.push('restore'); },
+    show() { this.visible = true; context.shown++; windowEvents.push('show'); },
+    focus() { this.focusCalls++; windowEvents.push('focus'); } };
   const context = vm.createContext({
     canonicalShortcut: core.canonicalShortcut,
     clipboard: {
@@ -95,7 +101,6 @@ function clipboardFixture() {
     },
     hotkeysEnabled: true,
     mainWindow: main,
-    showMain: () => { context.shown++; },
     notifyAction: action => context.actions.push(action),
     beginPopup: async (_operation, kind) => {
       const request = { window: { id: popupRequests.length + 1 }, kind };
@@ -106,22 +111,30 @@ function clipboardFixture() {
     },
     isCurrentPopup: request => context.currentPopup === request,
     finishPopup: async (request, text, notice) => popupFinishes.push({ request, text, notice }),
-    closePopup: () => { context.popupClosed++; context.currentPopup = null; context.popupRequest = null; },
+    closePopup: () => {
+      windowEvents.push('close-popup');
+      context.popupClosed++; context.currentPopup = null; context.popupRequest = null;
+    },
     dialog: { showErrorBox: (...args) => context.errors.push(args) },
     translateSelection() {},
-    cancelSelectionCapture() {}, activeSelectionOperation: null, popupWindow: null,
+    cancelSelectionCapture: operation => {
+      if (operation) { operation.canceled = true; windowEvents.push('cancel-selection'); }
+    }, activeSelectionOperation: null, popupWindow: null,
     popupRequest: null,
     clipboardTranslationSequence: 0,
     reads: 0, textReads: 0, shown: 0, actions: [], errors: [], popupClosed: 0,
     popupRequests, popupFinishes,
     Buffer, JSON, globalShortcut: { register() {}, unregister() {} }
   });
-  vm.runInContext(`${mainSource.slice(hotkeyStart, hotkeyEnd)}\nglobalThis.handlers = shortcutHandlers({
+  const showMainStart = mainSource.indexOf('function showMain(');
+  const showMainEnd = mainSource.indexOf('\nfunction showSettings(', showMainStart);
+  assert.ok(showMainStart >= 0 && showMainEnd > showMainStart, 'The main-window restore helper is extractable');
+  vm.runInContext(`${mainSource.slice(showMainStart, showMainEnd)}\n${mainSource.slice(hotkeyStart, hotkeyEnd)}\nglobalThis.handlers = shortcutHandlers({
     activation_shortcut: 'Cmd+Alt+I', selection_shortcut: 'Cmd+Alt+T', clipboard_shortcut: 'Cmd+Alt+V',
     minimize_shortcut: 'Cmd+Alt+M'
   });`, context);
   return {
-    context,
+    context, windowEvents,
     trigger: key => context.handlers.find(([accelerator]) => accelerator === key)[1](),
     actions: () => JSON.parse(JSON.stringify(context.actions)),
     popupResults: () => JSON.parse(JSON.stringify(context.popupFinishes.map(({ request, text, notice }) =>
@@ -137,17 +150,52 @@ function deferred() {
   const test = clipboardFixture();
   const main = test.context.mainWindow;
   test.trigger('Cmd+Alt+M');
-  assert.equal(main.minimizeCalls, 0, 'A hidden main window stays hidden when minimizing');
-  main.visible = true;
+  assert.equal(main.minimizeCalls, 0, 'A hidden main window is not minimized');
+  assert.equal(main.visible, true, 'The shared shortcut reveals a hidden main window');
+  assert.equal(test.context.shown, 1);
+  assert.equal(main.focusCalls, 1, 'A revealed window receives focus');
   test.trigger('Cmd+Alt+M');
-  assert.equal(main.minimizeCalls, 1, 'The minimize shortcut minimizes a visible main window');
+  assert.equal(main.minimizeCalls, 1, 'The shared shortcut minimizes a visible main window');
+  assert.equal(main.minimized, true);
   test.trigger('Cmd+Alt+M');
-  assert.equal(main.minimizeCalls, 1, 'Repeated minimize shortcuts leave an already minimized window alone');
-  main.minimized = false;
+  assert.equal(main.restoreCalls, 1, 'The same shortcut restores an already minimized window');
+  assert.equal(main.minimized, false);
+  assert.equal(test.context.shown, 2);
+  assert.equal(main.focusCalls, 2, 'A restored window receives focus');
+  main.visible = false;
+  main.minimized = true;
+  test.trigger('Cmd+Alt+M');
+  assert.equal(main.restoreCalls, 2, 'A hidden minimized window is restored before being shown');
+  assert.equal(main.visible, true);
+  assert.equal(main.minimized, false);
   test.context.hotkeysEnabled = false;
   test.trigger('Cmd+Alt+M');
-  assert.equal(main.minimizeCalls, 1, 'Shortcut recording suppresses the minimize hotkey');
-  assert.equal(test.context.reads, 0, 'Minimizing never reads the clipboard');
+  assert.equal(main.minimizeCalls, 1, 'Shortcut recording suppresses the shared window hotkey');
+  assert.equal(test.context.shown, 3, 'Shortcut recording cannot show the main window');
+  assert.equal(test.context.reads, 0, 'Switching window visibility never reads the clipboard');
+}
+for (const minimized of [false, true]) {
+  const test = clipboardFixture();
+  const main = test.context.mainWindow;
+  main.visible = true;
+  main.minimized = minimized;
+  test.context.activeSelectionOperation = { canceled: false };
+  test.context.popupRequest = { window: {}, kind: 'selection' };
+  test.trigger('Cmd+Alt+M');
+  assert.deepEqual(test.windowEvents, minimized
+    ? ['cancel-selection', 'close-popup', 'restore', 'show', 'focus']
+    : ['cancel-selection', 'close-popup', 'minimize'],
+  'The shared shortcut cancels pending capture and closes its popup before minimizing or restoring');
+  assert.equal(test.context.activeSelectionOperation.canceled, true);
+}
+for (const missing of [false, true]) {
+  const test = clipboardFixture();
+  const main = test.context.mainWindow;
+  if (missing) test.context.mainWindow = null;
+  else main.destroyed = true;
+  test.trigger('Cmd+Alt+M');
+  assert.equal(main.minimizeCalls, 0, 'An unavailable main window cannot be minimized');
+  assert.equal(test.context.shown, 0, 'An unavailable main window cannot be revealed');
 }
 {
   const test = clipboardFixture();
@@ -229,9 +277,10 @@ function deferred() {
   assert.equal(test.actions().filter(action => action.type === 'translate-clipboard').length, 0,
     'Another desktop shortcut discards delayed image decoding');
 }
-for (const mainVisible of [true, false]) {
+for (const [mainVisible, mainMinimized] of [[true, false], [false, false], [true, true], [false, true]]) {
   const test = clipboardFixture();
   test.context.mainWindow.visible = mainVisible;
+  test.context.mainWindow.minimized = mainMinimized;
   const oldBytes = deferred();
   const started = deferred();
   test.context.clipboard.read = async () => [{ types: ['image/png'], getType: async () => ({
@@ -244,13 +293,15 @@ for (const mainVisible of [true, false]) {
   await test.trigger('Cmd+Alt+M');
   oldBytes.resolve(Buffer.from('stale image'));
   await older;
-  assert.equal(test.context.shown, 0, 'A delayed image read cannot reveal the main window after minimize');
+  const shouldMinimize = mainVisible && !mainMinimized;
+  assert.equal(test.context.shown, shouldMinimize ? 0 : 1,
+    'Only the explicit shared shortcut can show the window; a delayed image cannot reveal it again');
   assert.equal(test.actions().filter(action => action.type === 'translate-clipboard').length, 0,
     'A delayed image read cannot translate after minimize');
   assert.equal(test.popupResults().length, 0, 'A delayed image read cannot populate its dismissed popup');
   assert.equal(test.context.popupClosed, 1, 'Minimize cancels the pending clipboard popup');
-  assert.equal(test.context.mainWindow.minimizeCalls, mainVisible ? 1 : 0,
-    'Minimize cancels a pending popup even while the main window is hidden');
+  assert.equal(test.context.mainWindow.minimizeCalls, shouldMinimize ? 1 : 0,
+    'The shared shortcut cancels pending popup work in every main-window state');
 }
 {
   const test = clipboardFixture();

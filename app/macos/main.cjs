@@ -132,9 +132,9 @@ function shortcutHandlers(next) {
       cancelClipboardTranslation();
       cancelSelectionCapture(activeSelectionOperation);
       if (popupRequest) closePopup(popupRequest.window);
-      if (!mainWindow || mainWindow.isDestroyed() ||
-          !mainWindow.isVisible() || mainWindow.isMinimized()) return;
-      mainWindow.minimize();
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isVisible() && !mainWindow.isMinimized()) mainWindow.minimize();
+      else showMain();
     }]
   ].filter(([accelerator]) => accelerator);
 }

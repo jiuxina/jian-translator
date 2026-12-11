@@ -21,7 +21,7 @@
   var API_BASE = 'https://index-translate.bilibili.com/v1';
   var CHAT_URL = API_BASE + '/chat/completions';
   var MAX_SRC = 8000;
-  var APP_VERSION = '2.4.6';
+  var APP_VERSION = '2.4.7';
   var LANGS = window.IT_LANGS || {};
   var COMMON = window.IT_COMMON_LANGS || [];
 
@@ -2413,6 +2413,15 @@
     resultButtons(mode);
   }
 
+  function bindTranslationShortcut(input, translate) {
+    on(input, 'keydown', function (e) {
+      if (e.key !== 'Enter' || !e.ctrlKey || e.altKey || e.shiftKey || e.metaKey ||
+          e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      e.preventDefault();
+      if (!e.repeat) translate();
+    });
+  }
+
   function runText() {
     if (taskFor('text').current) { toast('文本正在翻译，请先取消'); return; }
     var src = $('src');
@@ -2477,6 +2486,7 @@
 
   function initTextPane() {
     on($('src'), 'input', function () { textEditRevision++; refreshCount(); });
+    bindTranslationShortcut($('src'), runText);
     bindCancel('text', 'out-text', 'meta-text');
     function importPastedImage(file, expectedRevision) {
       if (expectedRevision != null && expectedRevision !== imageImportRevision) return;
@@ -2788,6 +2798,7 @@
 
   function initSyllablePane() {
     bindCancel('syllable', 'out-syllable', 'meta-syllable');
+    bindTranslationShortcut($('syl-src'), runSyllable);
     on($('syl-src'), 'input', function () {
       $('syl-count-label').textContent = (this.value || '').length + ' 字';
     });
@@ -2895,6 +2906,7 @@
 
   function initDocPane() {
     bindCancel('doc', 'out-doc', 'meta-doc');
+    bindTranslationShortcut($('doc-src'), runDoc);
     on($('doc-src'), 'input', function () {
       docEditRevision++;
       invalidateDocumentImport();
@@ -3619,7 +3631,7 @@
               <h2>电脑功能</h2>
               <label class="it-set-row"><span>划词翻译快捷键</span><input type="text" id="it-set-selection" readonly placeholder="点击后按组合键"></label>
               <label class="it-set-row"><span>显示 / 隐藏窗口</span><input type="text" id="it-set-activation" readonly placeholder="点击后按组合键"></label>
-              <label class="it-set-row"><span>最小化窗口</span><input type="text" id="it-set-minimize" readonly placeholder="点击后按组合键"></label>
+              <label class="it-set-row"><span>显示 / 最小化窗口</span><input type="text" id="it-set-minimize" readonly placeholder="点击后按组合键"></label>
               <label class="it-set-row"><span>剪贴板翻译快捷键</span><input type="text" id="it-set-clipboard" readonly placeholder="点击后按组合键"></label>
               <label class="it-set-row"><span>划词结果显示</span><select id="it-set-mode"><option value="popup">鼠标旁悬浮窗</option><option value="main">打开主窗口</option></select></label>
               <label class="it-set-row"><span>悬浮窗目标语言</span><select id="it-set-lang"><option value="auto">自动判断</option><option value="zh">中文</option><option value="en">英文</option></select></label>

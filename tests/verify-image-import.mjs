@@ -11,6 +11,9 @@ const source = new TextDecoder('utf-8', { fatal: true }).decode(
 const start = source.indexOf('  function initTextPane() {');
 const end = source.indexOf('\n  /* 展开和回收', start);
 assert.ok(start >= 0 && end > start, 'Production text-pane handlers are present');
+const shortcutStart = source.indexOf('  function bindTranslationShortcut(');
+const shortcutEnd = source.indexOf('\n  function runText()', shortcutStart);
+assert.ok(shortcutStart >= 0 && shortcutEnd > shortcutStart, 'Production translation shortcut binding is present');
 
 function fixture(withProductionPreview = false) {
   const elements = new Map();
@@ -60,7 +63,7 @@ function fixture(withProductionPreview = false) {
     const previewEnd = source.indexOf('\n  function outText(', previewStart);
     vm.runInContext(source.slice(previewStart, previewEnd), context);
   }
-  vm.runInContext(`${source.slice(start, end)}\ninitTextPane();`, context);
+  vm.runInContext(`${source.slice(shortcutStart, shortcutEnd)}\n${source.slice(start, end)}\ninitTextPane();`, context);
   return {
     state,
     pending,

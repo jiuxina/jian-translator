@@ -1,8 +1,40 @@
 # Release 准备记录
 
-## 当前版本：v2.4.6
+## 当前版本：v2.4.7
 
-### 当前阶段：v2.4.6 内存优化与发布准备（2026-12-10）
+### 当前阶段：v2.4.7 窗口快捷键、输入与发布准备（2026-12-11）
+
+前端、关于页、Windows 构建参数、macOS 包清单与锁文件统一为 `2.4.7`；Android 为
+versionName `2.4.7` / versionCode `14`。共享 `app.js` 缓存查询版本递增至 `28`，
+`translation-stream.js?v=3`、`theme.css?v=23` 保持不变；七项网页资源同步到 Android。
+发布说明见 [v2.4.7](releases/v2.4.7.md)。
+
+本版包含上一功能阶段的剪贴板翻译悬浮窗：文字使用悬浮窗，图片使用主窗口图片翻译，
+保留同一读取快照、图像优先级和新编辑对迟到结果的保护。“最小化窗口”快捷键复用原有
+`minimize_shortcut` 设置，扩展为“显示 / 最小化窗口”：可见且未最小化时最小化，其余状态
+恢复并显示聚焦主窗口。默认 Windows `Ctrl+Alt+M`、macOS `Cmd+Alt+M`，原自定义值保留；
+已有 `Ctrl+Alt+I` / `Cmd+Alt+I` 显示与隐藏入口继续可用。切换窗口前关闭悬浮窗并取消等待请求。
+三个模式的原文输入统一为 `Enter` 换行、`Ctrl+Enter` 翻译，保护输入法组合态和重复按键。
+
+版本检查入口为 `node tests/verify-version-consistency.mjs`，发布准备器入口为
+`node tests/verify-release-preparation.mjs`，均已通过。代码、资源和文档完成后，本轮执行一次
+`node scripts/verify-release.mjs`，便携离线门槛 **27/27** 通过；
+`python -B -X utf8 tests/verify-desktop-patch.py` **27/27** 通过。
+其中 macOS 悬浮窗生命周期 **35/35**，窗口切换、迟到请求保护及三个模式的键盘行为检查通过；
+版本一致性确认 `2.4.7` / Android versionCode `14`，七项 Android 网页资源逐字节一致。
+离线准备步骤重新生成了 macOS 共享悬浮窗脚本和资源清单，没有构建安装包。
+这些结果使用合成窗口、剪贴板和翻译请求，不代表 Windows/macOS 原生快捷键、系统焦点或 Android 实机输入法验收。
+
+发布工作流从 `app/macos/package.json` 读取版本，目标标签为 `v2.4.7`。标签事件先校验版本
+并通过便携离线门槛，再构建 Windows EXE/MSI、macOS universal DMG/ZIP 和 Android Release APK；
+五项真实产物齐备后，由 `scripts/prepare-release.mjs` 生成规范附件名、SHA-256 清单与发布文案。
+
+本阶段只完成本地源码和发布说明准备，不创建或推送标签、不上传或发布远程 Release。
+本地未构建 2.4.7 安装包，不为历史二进制换版本名，也不提前生成新附件哈希。
+未读取签名密钥、签名配置或仓库 Secrets。推送 `v2.4.7` 标签会启动 GitHub Actions，
+并在三端构建成功后直接发布正式 Release；当前保留为本地准备状态。
+
+### 历史：v2.4.6 内存优化与发布准备（2026-12-10）
 
 前端、关于页、Windows 构建参数、macOS 包清单与锁文件统一为 `2.4.6`；Android 为
 versionName `2.4.6` / versionCode `13`。共享 `app.js` 缓存查询版本从内存优化阶段的

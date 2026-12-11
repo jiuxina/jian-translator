@@ -27,14 +27,18 @@ assert.match(source, /impl Drop for OpenClipboardGuard/,
 assert.match(source, /window\.__itTranslateClipboard/);
 assert.match(source, /clipboard_shortcut\)\s*\{\s*if hotkey\.eq\(event\)\s*\{\s*run_clipboard_translate/,
   'The native clipboard read is reached from the registered shortcut handler');
-assert.match(source, /minimize_shortcut\)\s*\{\s*if hotkey\.eq\(event\)\s*\{[\s\S]*?minimize_main_window\(app\)/,
-  'The minimize shortcut uses the shared minimize action');
-const minimizeStart = source.indexOf('fn minimize_main_window(');
-const minimizeEnd = source.indexOf('\n}\n', minimizeStart);
-assert.ok(minimizeStart >= 0 && minimizeEnd > minimizeStart, 'The minimize action is extractable');
-const minimize = source.slice(minimizeStart, minimizeEnd);
-assert.match(minimize, /next_popup_generation\(\);[\s\S]*?hide_popup\(app\);[\s\S]*?window\.is_visible\(\)[\s\S]*?window\.minimize\(\)/,
-  'Minimizing invalidates pending popup work before hiding the popup and minimizing the visible main window');
+assert.match(source, /minimize_shortcut\)\s*\{\s*if hotkey\.eq\(event\)\s*\{\s*cancel_startup_reveal\(&startup_revealed\);\s*toggle_main_window\(app\)/,
+  'The shared window shortcut cancels delayed startup reveal before switching the main window');
+const toggleStart = source.indexOf('fn toggle_main_window(');
+const toggleEnd = source.indexOf('\n}\n', toggleStart);
+assert.ok(toggleStart >= 0 && toggleEnd > toggleStart, 'The shared window action is extractable');
+const toggle = source.slice(toggleStart, toggleEnd);
+assert.match(toggle, /next_popup_generation\(\);\s*hide_popup\(app\);[\s\S]*?get_webview_window\(APP_WINDOW_LABEL\)/,
+  'Switching the main window first invalidates pending capture and clipboard requests and hides their popup');
+assert.match(toggle, /if window\.is_visible\(\)\.unwrap_or\(false\)\s*&& !window\.is_minimized\(\)\.unwrap_or\(false\)\s*\{\s*let _ = window\.minimize\(\);\s*\} else \{\s*let _ = window\.unminimize\(\);\s*let _ = window\.show\(\);\s*let _ = window\.set_focus\(\);\s*\}/,
+  'The visible, restored main window minimizes; hidden or minimized windows restore, show and receive focus');
+assert.doesNotMatch(toggle, /show_all_app_windows|toggle_all_app_windows/,
+  'Showing the main window never reveals a canceled floating popup');
 assert.match(source, /"minimize" => \{\s*next_popup_generation\(\);\s*hide_popup\(&app\);\s*window\s*\.minimize\(\)/,
   'The titlebar minimize action also prevents a late clipboard read from revealing the window again');
 assert.match(source, /let clipboard = settings\.clipboard_shortcut\.trim\(\)/);

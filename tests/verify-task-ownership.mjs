@@ -62,9 +62,49 @@ function fixture(initialWindow = {}, options = {}) {
       context.document.activeElement = element;
       return element;
     },
-    event(id, type = 'click') { handlers.get(id + ':' + type).call(el(id), {}); } };
+    event(id, type = 'click', event = {}) {
+      const handler = handlers.get(id + ':' + type);
+      assert.ok(handler, `${id} has a ${type} handler`);
+      handler.call(el(id), event);
+      return event;
+    } };
 }
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+
+function keyEvent(overrides = {}) {
+  return { key: 'Enter', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+    isComposing: false, keyCode: 13, repeat: false, defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; }, ...overrides };
+}
+for (const sourceId of ['src', 'syl-src', 'doc-src']) {
+  for (const modifiers of [{}, { shiftKey: true }, { metaKey: true },
+    { ctrlKey: true, altKey: true }, { ctrlKey: true, shiftKey: true },
+    { ctrlKey: true, metaKey: true }, { ctrlKey: true, isComposing: true },
+    { ctrlKey: true, keyCode: 229 }, { ctrlKey: true, key: 'a' }]) {
+    const test = fixture();
+    test.el(sourceId).value = 'First line';
+    const event = test.event(sourceId, 'keydown', keyEvent(modifiers));
+    assert.equal(event.defaultPrevented, false, `${sourceId} preserves normal editing and IME input`);
+    assert.equal(test.pending.length, 0, `${sourceId} translates only with Ctrl+Enter`);
+  }
+  const test = fixture();
+  test.el(sourceId).value = 'First line\nSecond line';
+  const event = test.event(sourceId, 'keydown', keyEvent({ ctrlKey: true }));
+  assert.equal(event.defaultPrevented, true, `${sourceId} consumes Ctrl+Enter without inserting a newline`);
+  assert.equal(test.pending.length, 1, `${sourceId} starts its own translation with Ctrl+Enter`);
+  assert.equal(test.pending[0].sourceText, 'First line\nSecond line', `${sourceId} preserves source line breaks`);
+  test.event(sourceId, 'keydown', keyEvent({ ctrlKey: true }));
+  assert.equal(test.pending.length, 1, `${sourceId} cannot submit again while its task runs`);
+  test.pending[0].resolve({ text: 'Completed translation', ms: 1 });
+  await flush();
+  const repeated = test.event(sourceId, 'keydown', keyEvent({ ctrlKey: true, repeat: true }));
+  assert.equal(repeated.defaultPrevented, true, `${sourceId} consumes a held shortcut after completion`);
+  assert.equal(test.pending.length, 1, `${sourceId} never resubmits because a shortcut is held`);
+  test.event(sourceId, 'keydown', keyEvent({ ctrlKey: true, defaultPrevented: true }));
+  assert.equal(test.pending.length, 1, `${sourceId} respects a previously handled key event`);
+  test.event(sourceId, 'keydown', keyEvent({ ctrlKey: true }));
+  assert.equal(test.pending.length, 2, `${sourceId} accepts a fresh shortcut after completion`);
+}
 {
   const test = fixture();
   test.el('src').value = 'original';

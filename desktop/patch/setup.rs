@@ -2493,14 +2493,18 @@ fn hide_popup(app: &AppHandle) {
     }
 }
 
-fn minimize_main_window(app: &AppHandle) {
-    // A clipboard read or image handoff must not reopen the app after the
-    // user's explicit minimize action.
+fn toggle_main_window(app: &AppHandle) {
+    // Pending capture and clipboard work must not override this explicit
+    // window action or reopen a dismissed floating popup.
     next_popup_generation();
     hide_popup(app);
     if let Some(window) = app.get_webview_window(APP_WINDOW_LABEL) {
-        if window.is_visible().unwrap_or(false) {
+        if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
             let _ = window.minimize();
+        } else {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
         }
     }
 }
@@ -3143,7 +3147,7 @@ pub fn set_global_shortcut(
                     if let Some(hotkey) = parse_shortcut(&settings.minimize_shortcut) {
                         if hotkey.eq(event) {
                             cancel_startup_reveal(&startup_revealed);
-                            minimize_main_window(app);
+                            toggle_main_window(app);
                             return;
                         }
                     }
