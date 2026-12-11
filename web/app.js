@@ -21,7 +21,7 @@
   var API_BASE = 'https://index-translate.bilibili.com/v1';
   var CHAT_URL = API_BASE + '/chat/completions';
   var MAX_SRC = 8000;
-  var APP_VERSION = '2.4.7';
+  var APP_VERSION = '2.4.8';
   var LANGS = window.IT_LANGS || {};
   var COMMON = window.IT_COMMON_LANGS || [];
 
@@ -1256,7 +1256,10 @@
   }
 
   function applyPreferences(preferences) {
+    var previousTargetLanguage = activePreferences && activePreferences.translation &&
+      activePreferences.translation.targetLanguage;
     activePreferences = normalizePreferences(preferences);
+    if (previousTargetLanguage !== activePreferences.translation.targetLanguage) languageEditRevision++;
     var root = document.documentElement;
     var appearance = activePreferences.appearance;
     var dark = resolvedAppearance(activePreferences) === 'dark';
@@ -2340,6 +2343,8 @@
   var docEditRevision = 0;
   var docImportSequence = 0;
   var textEditRevision = 0;
+  var syllableEditRevision = 0;
+  var languageEditRevision = 0;
   function taskFor(mode) {
     if (!taskStates[mode]) taskStates[mode] = { sequence: 0, current: null, result: '' };
     return taskStates[mode];
@@ -2422,6 +2427,102 @@
     });
   }
 
+  /* ---------------- Smart language direction ---------------- */
+  var MAX_DIRECTION_SAMPLE = 2000;
+
+  function smartLanguageCode(code) {
+    if (code === 'zh' || code === 'en') return code;
+    var name = langName(code);
+    return name === '中文' ? 'zh' : name === '英语' ? 'en' : null;
+  }
+
+  function configuredDefaultTarget() {
+    if (typeof activePreferences !== 'undefined' && activePreferences.translation) {
+      return activePreferences.translation.targetLanguage;
+    }
+    if (typeof DEFAULT_PREFERENCES !== 'undefined' && DEFAULT_PREFERENCES.translation) {
+      return DEFAULT_PREFERENCES.translation.targetLanguage;
+    }
+    return state.tgt;
+  }
+
+  function smartLanguageSampleHasEvidence(text, targetCode) {
+    var sample = (text || '').trim();
+    if (!sample || /(?:https?:\/\/|www\.)/i.test(sample)) return false;
+    if (/\b(?:const|let|var|function|return|class|import|export|def|static)\b|[{}=<>]{2,}/i.test(sample)) {
+      return false;
+    }
+    var length = Array.from(sample).length;
+    if (length < 12) return targetCode === 'zh' && ['你好', '您好', '谢谢'].indexOf(sample) >= 0;
+    var han = sample.match(/[\u3400-\u4dbf\u4e00-\u9fff]/g) || [];
+    var kana = /[\u3040-\u30ff]/.test(sample);
+    var latinWords = sample.match(/[A-Za-z\u00c0-\u024f]{2,}/g) || [];
+    if (kana || (han.length && /[A-Za-z\u00c0-\u024f]/.test(sample))) return false;
+    if (targetCode === 'zh') return han.length >= 12;
+    if (han.length) return false;
+    if (latinWords.length < 2) return false;
+    var latinLength = latinWords.reduce(function (total, word) { return total + word.length; }, 0);
+    if (latinLength < 10) return false;
+    return true;
+  }
+
+  function setLanguagePair(srcCode, tgtCode) {
+    var src = $('src-lang');
+    var tgt = $('tgt-lang');
+    if (!src || !tgt) return;
+    src.value = srcCode;
+    tgt.value = tgtCode;
+    src.dispatchEvent(new Event('change', { bubbles: true }));
+    tgt.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function smartDirectionCanUpdate(task, snapshot, text) {
+    if (!taskCurrent(task) || languageEditRevision !== snapshot.languageRevision ||
+        $('src-lang').value !== snapshot.src || $('tgt-lang').value !== snapshot.tgt ||
+        configuredDefaultTarget() !== snapshot.defaultTarget) return false;
+    if ($(snapshot.inputId).value.trim() !== text || snapshot.revision !== snapshot.getRevision()) return false;
+    if (snapshot.mode === 'text' && (imageSeq !== snapshot.imageSeq || state.image !== snapshot.image)) return false;
+    return true;
+  }
+
+  function withSmartDirection(task, snapshot, text, onReady) {
+    var original = { src: snapshot.src, tgt: snapshot.tgt };
+    var sample = (text || '').trim();
+    var tgtCode = smartLanguageCode(snapshot.tgt);
+    var nextTarget = snapshot.src === 'auto' ? snapshot.defaultTarget : snapshot.src;
+    var nextTargetCode = smartLanguageCode(nextTarget);
+    // A prefix cannot establish the language of the entire submitted input.
+    if (!sample || sample.length > MAX_DIRECTION_SAMPLE || snapshot.image || !tgtCode ||
+        !nextTarget || nextTargetCode === tgtCode || !smartLanguageSampleHasEvidence(sample, tgtCode)) {
+      onReady(original);
+      return;
+    }
+
+    var targetName = tgtCode === 'zh' ? '标准中文' : '标准英语';
+    var prompt = '判断下方原文是否为' + targetName + '。只有在确定它是' + targetName +
+      '时输出 YES；其他语言、混合文本或不确定时输出 NO。只输出 YES 或 NO，不要翻译或解释。\n\n原文：' + sample;
+    var payload = basePayload('index-mt-9b', prompt, 16);
+    payload.stream = false;
+    payload.max_tokens = 16;
+    chatStream(payload, null, task.controller.signal, sample).then(function (result) {
+      if (!taskCurrent(task)) return;
+      var detected = result && result.text ? result.text.trim().toUpperCase() : '';
+      if (detected !== 'YES') {
+        onReady(original);
+        return;
+      }
+
+      var direction = { src: snapshot.tgt, tgt: snapshot.src === 'auto' ? snapshot.defaultTarget : snapshot.src };
+      if (smartDirectionCanUpdate(task, snapshot, text)) setLanguagePair(direction.src, direction.tgt);
+      onReady(direction);
+    }).catch(function (error) {
+      if (!taskCurrent(task)) return;
+      if (error && error.name === 'AbortError') return;
+      toast('语言识别失败，按当前方向翻译');
+      onReady(original);
+    });
+  }
+
   function runText() {
     if (taskFor('text').current) { toast('文本正在翻译，请先取消'); return; }
     var src = $('src');
@@ -2436,51 +2537,58 @@
     var out = $('out-text');
     var meta = $('meta-text');
     var started = performance.now();
+    var snapshot = { mode: 'text', model: state.model.text, src: state.src, tgt: state.tgt,
+      defaultTarget: configuredDefaultTarget(), languageRevision: languageEditRevision,
+      revision: textEditRevision, getRevision: function () { return textEditRevision; },
+      inputId: 'src', imageSeq: imageSeq, image: image };
 
     var task = beginTask('text', go, out);
     if (!task) return;
-    setBusy(go, true, image ? '视觉翻译中…' : '翻译中…');
     var writer = task.writer;
     meta.textContent = '';
 
-    var payload;
-    if (image) {
-      payload = basePayload(state.model.text, buildImagePrompt(text, instruct, state.src, state.tgt), maxTokensFor(text || ''));
-      payload.messages[0].content = [
-        { type: 'text', text: payload.messages[0].content },
-        { type: 'image_url', image_url: { url: image } }
-      ];
-    } else if (instruct) {
-      payload = basePayload(state.model.text, buildInstructionPrompt(text, instruct, state.src, state.tgt), maxTokensFor(text));
-    } else {
-      payload = basePayload(state.model.text, plainPrompt(text, state.src, state.tgt), maxTokensFor(text));
-    }
-
-    chatStream(payload, function (chunk) {
+    setBusy(go, true, image ? '视觉翻译中…' : '翻译中…');
+    withSmartDirection(task, snapshot, text, function (direction) {
       if (!taskCurrent(task)) return;
-      writer.push(chunk);
-    }, task.controller.signal, text).then(function (result) {
-      if (!taskCurrent(task)) return;
-      taskFor('text').result = result.text;
-      writer.commit(result.text, true);
-      var parts = [];
-      if (result.usage) parts.push(result.usage.total_tokens + ' tokens');
-      parts.push(fmtSeconds(result.ms));
-      meta.textContent = parts.join(' · ');
-    }).catch(function (error) {
-      if (!taskCurrent(task)) return;
-      writer.stop();
-      if (error && error.name === 'AbortError') {
-        outText(out, taskFor('text').result, false);
-        meta.textContent = '已取消';
-        return;
+      var payload;
+      if (image) {
+        payload = basePayload(snapshot.model, buildImagePrompt(text, instruct, direction.src, direction.tgt), maxTokensFor(text || ''));
+        payload.messages[0].content = [
+          { type: 'text', text: payload.messages[0].content },
+          { type: 'image_url', image_url: { url: image } }
+        ];
+      } else if (instruct) {
+        payload = basePayload(snapshot.model, buildInstructionPrompt(text, instruct, direction.src, direction.tgt), maxTokensFor(text));
+      } else {
+        payload = basePayload(snapshot.model, plainPrompt(text, direction.src, direction.tgt), maxTokensFor(text));
       }
-      outText(out, '', false);
-      out.textContent = '翻译失败：' + (error && error.message ? error.message : error);
-      out.classList.remove('empty');
-      meta.textContent = '';
-    }).then(function () {
-      finishTask(task);
+
+      chatStream(payload, function (chunk) {
+        if (!taskCurrent(task)) return;
+        writer.push(chunk);
+      }, task.controller.signal, text).then(function (result) {
+        if (!taskCurrent(task)) return;
+        taskFor('text').result = result.text;
+        writer.commit(result.text, true);
+        var parts = [];
+        if (result.usage) parts.push(result.usage.total_tokens + ' tokens');
+        parts.push(fmtSeconds(result.ms));
+        meta.textContent = parts.join(' · ');
+      }).catch(function (error) {
+        if (!taskCurrent(task)) return;
+        writer.stop();
+        if (error && error.name === 'AbortError') {
+          outText(out, taskFor('text').result, false);
+          meta.textContent = '已取消';
+          return;
+        }
+        outText(out, '', false);
+        out.textContent = '翻译失败：' + (error && error.message ? error.message : error);
+        out.classList.remove('empty');
+        meta.textContent = '';
+      }).then(function () {
+        finishTask(task);
+      });
     });
   }
 
@@ -2761,6 +2869,9 @@
     var out = $('out-syllable');
     var meta = $('meta-syllable');
     var syllables = $('syl-count').value;
+    var snapshot = { mode: 'syllable', model: state.model.syllable, src: state.src, tgt: state.tgt,
+      defaultTarget: configuredDefaultTarget(), languageRevision: languageEditRevision,
+      revision: syllableEditRevision, getRevision: function () { return syllableEditRevision; }, inputId: 'syl-src' };
 
     var task = beginTask('syllable', go, out);
     if (!task) return;
@@ -2768,31 +2879,34 @@
     var writer = task.writer;
     meta.textContent = '';
 
-    var payload = basePayload(
-      state.model.syllable,
-      buildSyllablePrompt(text, syllables, state.tgt),
-      maxTokensFor(text)
-    );
+    withSmartDirection(task, snapshot, text, function (direction) {
+      if (!taskCurrent(task)) return;
+      var payload = basePayload(
+        snapshot.model,
+        buildSyllablePrompt(text, syllables, direction.tgt),
+        maxTokensFor(text)
+      );
 
-    chatStream(payload, function (chunk) {
-      if (!taskCurrent(task)) return;
-      writer.push(chunk);
-    }, task.controller.signal, text).then(function (result) {
-      if (!taskCurrent(task)) return;
-      taskFor('syllable').result = result.text;
-      writer.commit(result.text, true);
-      var parts = [];
-      if (result.usage) parts.push(result.usage.total_tokens + ' tokens');
-      parts.push(fmtSeconds(result.ms));
-      meta.textContent = parts.join(' · ');
-    }).catch(function (error) {
-      if (!taskCurrent(task)) return;
-      writer.stop();
-      if (error && error.name === 'AbortError') { meta.textContent = '已取消'; return; }
-      out.textContent = '翻译失败：' + (error && error.message ? error.message : error);
-      out.classList.remove('empty');
-    }).then(function () {
-      finishTask(task);
+      chatStream(payload, function (chunk) {
+        if (!taskCurrent(task)) return;
+        writer.push(chunk);
+      }, task.controller.signal, text).then(function (result) {
+        if (!taskCurrent(task)) return;
+        taskFor('syllable').result = result.text;
+        writer.commit(result.text, true);
+        var parts = [];
+        if (result.usage) parts.push(result.usage.total_tokens + ' tokens');
+        parts.push(fmtSeconds(result.ms));
+        meta.textContent = parts.join(' · ');
+      }).catch(function (error) {
+        if (!taskCurrent(task)) return;
+        writer.stop();
+        if (error && error.name === 'AbortError') { meta.textContent = '已取消'; return; }
+        out.textContent = '翻译失败：' + (error && error.message ? error.message : error);
+        out.classList.remove('empty');
+      }).then(function () {
+        finishTask(task);
+      });
     });
   }
 
@@ -2800,6 +2914,7 @@
     bindCancel('syllable', 'out-syllable', 'meta-syllable');
     bindTranslationShortcut($('syl-src'), runSyllable);
     on($('syl-src'), 'input', function () {
+      syllableEditRevision++;
       $('syl-count-label').textContent = (this.value || '').length + ' 字';
     });
     on($('btn-go-syllable'), 'click', runSyllable);
@@ -2807,6 +2922,7 @@
       cancelTask('syllable', true);
       stopActiveWriter($('out-syllable'));
       $('syl-src').value = '';
+      syllableEditRevision++;
       $('syl-count-label').textContent = '0 字';
       outText($('out-syllable'), '', false);
       $('meta-syllable').textContent = '';
@@ -2846,61 +2962,66 @@
     var out = $('out-doc');
     var meta = $('meta-doc');
     var bar = $('doc-bar');
+    var snapshot = { mode: 'doc', model: state.model.doc, src: state.src, tgt: state.tgt,
+      defaultTarget: configuredDefaultTarget(), languageRevision: languageEditRevision,
+      revision: docEditRevision, getRevision: function () { return docEditRevision; }, inputId: 'doc-src' };
 
     var task = beginTask('doc', go, out);
     if (!task) return;
-    var snapshot = { model: state.model.doc, src: state.src, tgt: state.tgt };
     setBusy(go, true, '翻译中…');
     var writer = task.writer;
     bar.style.width = '0%';
 
-    var done = [];
-    var index = 0;
-
-    function next() {
-      if (!taskCurrent(task)) return Promise.resolve();
-      if (index >= chunks.length) {
-        writer.commit(done.join('\n\n'), true);
-        meta.textContent = chunks.length + ' 块 · 完成';
-        bar.style.width = '100%';
-        return Promise.resolve();
-      }
-      var chunk = chunks[index];
-      meta.textContent = '第 ' + (index + 1) + ' / ' + chunks.length + ' 块';
-      var payload = basePayload(
-        snapshot.model,
-        plainPrompt(chunk, snapshot.src, snapshot.tgt),
-        maxTokensFor(chunk)
-      );
-
-      return chatStream(payload, function (delta) {
-        if (!taskCurrent(task)) return;
-        writer.push(delta);
-      }, task.controller.signal, chunk).then(function (result) {
-        if (!taskCurrent(task)) return;
-        done.push(result.text.trim());
-        taskFor('doc').result = done.join('\n\n');
-        index++;
-        bar.style.width = Math.round(index / chunks.length * 100) + '%';
-        if (writer.closed) return Promise.resolve();
-        /* 每块结束把已完成的段落校正为最终文本，下一块接着往后流 */
-        writer.commit(done.join('\n\n') + (index < chunks.length ? '\n\n' : ''), false);
-        return next();
-      });
-    }
-
-    next().then(function () {
-      finishTask(task);
-    }).catch(function (error) {
+    withSmartDirection(task, snapshot, text, function (direction) {
       if (!taskCurrent(task)) return;
-      finishTask(task);
-      if (error && error.name === 'AbortError') {
-        meta.textContent = '已取消（已完成 ' + done.length + ' 块）';
-        return;
+      var done = [];
+      var index = 0;
+
+      function next() {
+        if (!taskCurrent(task)) return Promise.resolve();
+        if (index >= chunks.length) {
+          writer.commit(done.join('\n\n'), true);
+          meta.textContent = chunks.length + ' 块 · 完成';
+          bar.style.width = '100%';
+          return Promise.resolve();
+        }
+        var chunk = chunks[index];
+        meta.textContent = '第 ' + (index + 1) + ' / ' + chunks.length + ' 块';
+        var payload = basePayload(
+          snapshot.model,
+          plainPrompt(chunk, direction.src, direction.tgt),
+          maxTokensFor(chunk)
+        );
+
+        return chatStream(payload, function (delta) {
+          if (!taskCurrent(task)) return;
+          writer.push(delta);
+        }, task.controller.signal, chunk).then(function (result) {
+          if (!taskCurrent(task)) return;
+          done.push(result.text.trim());
+          taskFor('doc').result = done.join('\n\n');
+          index++;
+          bar.style.width = Math.round(index / chunks.length * 100) + '%';
+          if (writer.closed) return Promise.resolve();
+          /* 每块结束把已完成的段落校正为最终文本，下一块接着往后流 */
+          writer.commit(done.join('\n\n') + (index < chunks.length ? '\n\n' : ''), false);
+          return next();
+        });
       }
-      meta.textContent = '第 ' + (index + 1) + ' 块失败：' + (error && error.message ? error.message : error);
-      writer.stop();
-      outText(out, done.join('\n\n'), false);
+
+      next().then(function () {
+        finishTask(task);
+      }).catch(function (error) {
+        if (!taskCurrent(task)) return;
+        finishTask(task);
+        if (error && error.name === 'AbortError') {
+          meta.textContent = '已取消（已完成 ' + done.length + ' 块）';
+          return;
+        }
+        meta.textContent = '第 ' + (index + 1) + ' 块失败：' + (error && error.message ? error.message : error);
+        writer.stop();
+        outText(out, done.join('\n\n'), false);
+      });
     });
   }
 
@@ -4999,21 +5120,11 @@
       }
     });
 
-    on($('src-lang'), 'change', function () { state.src = this.value; });
-    on($('tgt-lang'), 'change', function () { state.tgt = this.value; });
+    on($('src-lang'), 'change', function () { state.src = this.value; languageEditRevision++; });
+    on($('tgt-lang'), 'change', function () { state.tgt = this.value; languageEditRevision++; });
     on($('btn-swap'), 'click', function () {
-      var src = $('src-lang');
-      var tgt = $('tgt-lang');
-      /* 自动检测无法作为目标语言，交换时落到中/英 */
-      var nextTgt = src.value === 'auto' ? 'en' : src.value;
-      var nextSrc = tgt.value;
-      tgt.value = nextTgt;
-      src.value = nextSrc;
-      state.src = src.value;
-      state.tgt = tgt.value;
-      /* 触发 change：自绘按钮的轮盘动画 + 状态持久化都挂在这个事件上 */
-      src.dispatchEvent(new Event('change', { bubbles: true }));
-      tgt.dispatchEvent(new Event('change', { bubbles: true }));
+      var nextTgt = state.src === 'auto' ? configuredDefaultTarget() : state.src;
+      setLanguagePair(state.tgt, nextTgt);
     });
 
     restoreTranslationPreferences(activePreferences);

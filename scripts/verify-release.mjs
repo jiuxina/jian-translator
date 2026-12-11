@@ -33,6 +33,8 @@ const checks = [
   'verify-windows-memory.mjs',
   'verify-windows-installer.mjs',
   'verify-release-preparation.mjs',
+  'verify-language-direction.mjs',
+  'verify-language-direction-handlers.mjs',
 ];
 execFileSync(process.execPath, [path.join(root, 'app/macos/build.mjs'), '--prepare-only'], {
   cwd: root, stdio: 'inherit', windowsHide: true, timeout: 30000,
