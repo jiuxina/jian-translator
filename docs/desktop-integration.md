@@ -3,22 +3,30 @@
 ## 剪贴板翻译快捷键
 
 Windows 默认 `Ctrl+Alt+V`，macOS 默认 `Cmd+Alt+V`；两端均可在“设置 → 电脑功能”录制并保存。
-用户触发后才读取剪贴板，显示并聚焦主窗口，将文字或图片填入“文本”页并自动开始翻译。
+用户触发后才读取剪贴板。文字在鼠标旁的悬浮窗显示等待状态，并流式呈现译文，主窗口的输入保持不变。
+悬浮窗沿用划词翻译的目标语言、外观、复制和关闭行为，不受“划词结果显示”选项影响。
 剪贴板同时提供图片和文字时优先使用图片；图片使用原有附件预览，清除旧文字后提交视觉翻译。
-空剪贴板或读取失败会提示并保留已有输入，不提交空请求。翻译入口复用主界面的文本／图片提交流程，
+图片仍显示并聚焦主窗口，在“文本”页自动开始翻译；原生读取的同一份快照直接交给图片流程。
+空剪贴板或读取失败在悬浮窗提示并保留主窗口已有输入，不提交空请求。
 不在应用启动、空闲预热或快捷键注册时读取剪贴板。
 
-快捷键设置与显示窗口、划词快捷键共用持久化和冲突校验。Windows 在后台优先读取注册的 `PNG` 格式；
+快捷键设置与显示窗口、划词、最小化快捷键共用持久化和冲突校验。Windows 在后台优先读取注册的 `PNG` 格式；
 普通位图通过系统 `CF_BITMAP` 获取，包括可由系统转换的 `CF_DIB` / `CF_DIBV5`，再由 GDI 输出为 BMP。
-文字路径读取受长度限制的 Unicode 文本，两类内容均通过主线程投递到主 WebView。
+文字路径读取受长度限制的 Unicode 文本，文字通过主线程投递到悬浮窗，图片通过主线程投递到主 WebView。
 macOS 主进程使用 Electron 45 的异步 `clipboard.read()` 获取同一份剪贴板快照，优先读取图片 MIME 内容，
 没有图片时再读取纯文本。前端将图片最长边缩至 1600px、合成白底 JPEG 后提交，沿用既有图片翻译流程。
 原生读取与图片解码均绑定请求身份及输入修订；等待期间发生新输入、清空、换图或新的快捷键请求时，
 旧内容不会覆盖较新输入或再次提交翻译。
-旧设置若已使用该组合键，迁移时为剪贴板入口选择未占用的候选键；现有两项自定义快捷键继续保留。
+旧设置若已使用默认组合键，迁移时会为剪贴板和最小化入口各自选择未占用的候选键；现有自定义快捷键继续保留。
 
-离线定向检查为 `node tests/verify-windows-input.mjs` 与 `node tests/verify-macos.mjs`；检查使用合成剪贴板内容，
+“最小化窗口”默认快捷键为 Windows `Ctrl+Alt+M`、macOS `Cmd+Alt+M`。主窗口可见时将其最小化；
+主窗口隐藏时不会唤起它。最小化同时关闭悬浮窗并取消尚未交付的快捷键请求，迟到的剪贴板读取不会重新显示主窗口。
+快捷键可独立录制并立即生效，旧设置会自动补全未占用的候选组合键。
+
+离线定向检查为 `node tests/verify-windows-input.mjs`、`node tests/verify-macos.mjs` 与
+`node tests/verify-macos-popup-lifecycle.mjs`；检查使用合成剪贴板内容，
 覆盖未加载 WebView 的暂存、图片与文字分流、重复投递、空内容、失败提示和按需读取。
+macOS 生命周期检查还覆盖等待剪贴板时 Escape 的注册、取消与释放，及已有 Escape 快捷键的所有权。
 `node tests/verify-task-ownership.mjs` 运行实际前端处理器，验证填入、自动提交、图文优先级与输入保护；
 `node tests/verify-image-import.mjs` 检查图片预处理与迟到回调的归属。
 它们不替代真实系统快捷键、剪贴板和窗口焦点验收。
@@ -34,6 +42,10 @@ macOS 主进程使用 Electron 45 的异步 `clipboard.read()` 获取同一份�
 图片包装另有 `node tests/verify-windows-clipboard-image.mjs`，检查 PNG/位图优先级、尺寸界限、行对齐、
 BMP 头与剪贴板释放路径等源码契约；它不执行 Win32 API，也不能替代 Windows 原生编译和系统剪贴板验收。
 Windows 原生编译本轮未执行。
+
+剪贴板悬浮窗和最小化快捷键阶段的离线发布回归为 `27/27`，Windows 桌面补丁测试为 `27/27`；
+macOS 悬浮窗生命周期定向测试为 `35/35`。已同步 `web/app.js` 与 Android 共享资源。
+未构建新的安装包；Windows 原生编译与两端系统级快捷键、剪贴板验收仍需在目标平台完成。
 
 ## Windows 自启动目标与窗口边缘、设置关闭（2026-11-18）
 
@@ -118,7 +130,7 @@ macOS 保留取词串行保护，取词未结束时重复快捷键不会启动�
 | `tests/verify-popup-latency.mjs` | 22/22 | 在真实 Chromium 渲染中延迟响应，检查等待态先绘制、实际入场与流式淡入、单次请求、取消和旧结果隔离。 |
 | `tests/verify-windows-popup-lifecycle.mjs` | 19/19 | 提取生产 Rust 函数，使用合成 Win32/Tauri 边界验证框架可见与焦点缓存、首次未聚焦外点关闭、内部点击保留、Esc 隐藏复用、12 次重开、快速重用、创建线程、取消、失败及 watchdog 代次竞争。 |
 | `tests/verify-windows-popup-native.mjs` | 3/3 | 使用真实 Tao 0.34.5 与自有离屏 HWND 复现旧可见缓存错误，验证生产辅助函数的 12 次显示、隐藏与重开，等待显示不改变前台窗口。 |
-| `tests/verify-macos-popup-lifecycle.mjs` | 20/20 | 执行生产生命周期函数，使用合成 Electron 窗口和延迟选区验证无激活等待、同窗更新、连续触发、关闭与重试。 |
+| `tests/verify-macos-popup-lifecycle.mjs` | 35/35 | 执行生产生命周期函数，使用合成 Electron 窗口和延迟选区验证无激活等待、同窗更新、连续触发、关闭与重试；也验证剪贴板悬浮窗 Escape 取消与快捷键所有权。 |
 
 报告分别为 `.build/popup-latency.json`、`.build/windows-popup-lifecycle.json`、
 `.build/macos-popup-lifecycle.json`；等待态截图为 `.build/popup-pending.png`，已实际查看。

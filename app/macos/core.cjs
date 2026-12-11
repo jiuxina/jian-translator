@@ -15,6 +15,7 @@ function defaultSettings() {
     selection_shortcut: 'Cmd+Alt+T',
     activation_shortcut: 'Cmd+Alt+I',
     clipboard_shortcut: 'Cmd+Alt+V',
+    minimize_shortcut: 'Cmd+Alt+M',
     open_main_window: false,
     target_lang: 'auto',
     auto_start: false,
@@ -33,7 +34,7 @@ function normalizeSettings(input) {
   }
   const defaults = defaultSettings();
   const result = { ...defaults };
-  for (const key of ['selection_shortcut', 'activation_shortcut', 'clipboard_shortcut']) {
+  for (const key of ['selection_shortcut', 'activation_shortcut', 'clipboard_shortcut', 'minimize_shortcut']) {
     const value = input[key] === undefined ? defaults[key] : input[key];
     if (typeof value !== 'string' || value.length > 120) {
       throw new Error('快捷键格式无效');
@@ -41,13 +42,21 @@ function normalizeSettings(input) {
     result[key] = value.trim();
   }
   if (input.clipboard_shortcut === undefined) {
-    const occupied = new Set([result.selection_shortcut, result.activation_shortcut]
+    const occupied = new Set([result.selection_shortcut, result.activation_shortcut, result.minimize_shortcut]
       .filter(Boolean).map(value => canonicalShortcut(value).toLowerCase()));
     result.clipboard_shortcut = [defaults.clipboard_shortcut,
-      'Cmd+Ctrl+Alt+V', 'Cmd+Ctrl+Alt+B']
+      'Cmd+Ctrl+Alt+V', 'Cmd+Ctrl+Alt+B', 'Cmd+Ctrl+Alt+Shift+V']
       .find(value => !occupied.has(canonicalShortcut(value).toLowerCase()));
   }
-  const shortcuts = [result.selection_shortcut, result.activation_shortcut, result.clipboard_shortcut]
+  if (input.minimize_shortcut === undefined) {
+    const occupied = new Set([result.selection_shortcut, result.activation_shortcut, result.clipboard_shortcut]
+      .filter(Boolean).map(value => canonicalShortcut(value).toLowerCase()));
+    result.minimize_shortcut = [defaults.minimize_shortcut,
+      'Cmd+Ctrl+Alt+M', 'Cmd+Ctrl+Alt+N', 'Cmd+Ctrl+Alt+Shift+M']
+      .find(value => !occupied.has(canonicalShortcut(value).toLowerCase()));
+  }
+  const shortcuts = [result.selection_shortcut, result.activation_shortcut, result.clipboard_shortcut,
+    result.minimize_shortcut]
     .filter(Boolean).map(value => canonicalShortcut(value).toLowerCase());
   if (new Set(shortcuts).size !== shortcuts.length) {
     throw new Error('桌面快捷键不能重复');

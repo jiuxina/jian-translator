@@ -108,7 +108,7 @@ const settle = async () => { for (let index = 0; index < 6; index++) await Promi
 
 console.log('Popup memory lifecycle checks passed: dismissed text, payload and queued output are released.');
 
-const forward = source.slice(source.indexOf('fn read_clipboard_for_translation('),
+const forward = source.slice(source.indexOf('fn deliver_clipboard_translation('),
   source.indexOf('\n#[tauri::command]\npub fn it_get_settings()'));
 assert.match(forward, /serde_json::to_writer\(&mut script, &content\)/,
   'The payload is serialized directly into the final script allocation');

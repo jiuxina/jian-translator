@@ -115,33 +115,70 @@ function shortcutHandlers(next) {
   return [
     [canonicalShortcut(next.activation_shortcut), () => {
       if (!hotkeysEnabled) return;
-      clipboardTranslationSequence++;
+      cancelClipboardTranslation();
       if (mainWindow && mainWindow.isVisible() && mainWindow.isFocused()) mainWindow.hide();
       else showMain();
     }],
     [canonicalShortcut(next.selection_shortcut), () => {
       if (!hotkeysEnabled) return;
-      clipboardTranslationSequence++;
+      cancelClipboardTranslation();
       void translateSelection();
     }],
     [canonicalShortcut(next.clipboard_shortcut), () => {
       if (hotkeysEnabled) return translateClipboard();
+    }],
+    [canonicalShortcut(next.minimize_shortcut || ''), () => {
+      if (!hotkeysEnabled) return;
+      cancelClipboardTranslation();
+      cancelSelectionCapture(activeSelectionOperation);
+      if (popupRequest) closePopup(popupRequest.window);
+      if (!mainWindow || mainWindow.isDestroyed() ||
+          !mainWindow.isVisible() || mainWindow.isMinimized()) return;
+      mainWindow.minimize();
     }]
   ].filter(([accelerator]) => accelerator);
+}
+
+function cancelClipboardTranslation() {
+  clipboardTranslationSequence++;
+  if (popupRequest && popupRequest.kind === 'clipboard') closePopup(popupRequest.window);
 }
 
 async function translateClipboard() {
   const id = ++clipboardTranslationSequence;
   cancelSelectionCapture(activeSelectionOperation);
   if (popupWindow && !popupWindow.isDestroyed() && popupWindow.isVisible()) closePopup(popupWindow);
-  showMain();
+  // Record the main input revision before any asynchronous work, so an image
+  // fallback cannot replace edits made while preparing the popup or reading.
   notifyAction({ type: 'clipboard-translation-start', id });
   const isCurrent = () => id === clipboardTranslationSequence && hotkeysEnabled;
+  let request = null;
   try {
+    request = await beginPopup(null, 'clipboard');
+    if (!request || !isCurrent()) return;
     const content = await readClipboardForTranslation(isCurrent);
-    if (content && isCurrent()) notifyAction({ type: 'translate-clipboard', ...content, id });
+    if (!content || !isCurrent() || !isCurrentPopup(request)) return;
+    if (content.image) {
+      // The shared popup renderer translates text. Keep image clipboard support
+      // on the main window, where the existing image import pipeline applies.
+      closePopup(request.window);
+      showMain();
+      notifyAction({ type: 'translate-clipboard', ...content, id });
+      return;
+    }
+    await finishPopup(request, content.text || '', content.text && content.text.trim()
+      ? '' : '剪贴板是空的');
   } catch {
-    if (isCurrent()) notifyAction({ type: 'translate-clipboard', error: '读取剪贴板失败', id });
+    if (isCurrent() && request && isCurrentPopup(request)) {
+      try { await finishPopup(request, '', '读取剪贴板失败'); } catch {
+        if (isCurrent() && isCurrentPopup(request)) {
+          closePopup(request.window);
+          dialog.showErrorBox('剪贴板翻译不可用', '悬浮窗无法显示翻译结果，请重试。');
+        }
+      }
+    } else if (isCurrent() && (!request || request.state.failed)) {
+      dialog.showErrorBox('剪贴板翻译不可用', '读取剪贴板失败');
+    }
   }
 }
 
@@ -192,8 +229,10 @@ async function saveSettings(input) {
     const next = normalizeSettings(input);
     shortcutsChanged = next.selection_shortcut !== previous.selection_shortcut ||
       next.activation_shortcut !== previous.activation_shortcut ||
-      next.clipboard_shortcut !== previous.clipboard_shortcut;
+      next.clipboard_shortcut !== previous.clipboard_shortcut ||
+      next.minimize_shortcut !== previous.minimize_shortcut;
     if (shortcutsChanged) {
+      cancelClipboardTranslation();
       cancelSelectionCapture(activeSelectionOperation);
       globalShortcut.unregisterAll();
       registerShortcuts(next);
@@ -495,6 +534,7 @@ function isCurrentPopup(request) {
 function cancelPopupRequest(request) {
   if (!request) return;
   request.canceled = true;
+  releasePopupEscape(request);
   if (request.pending && request.operation) {
     request.operation.canceled = true;
     request.operation.controller.abort();
@@ -502,6 +542,24 @@ function cancelPopupRequest(request) {
   }
   if (request.blurHandler) request.window.removeListener('blur', request.blurHandler);
   if (popupRequest === request) popupRequest = null;
+}
+
+function releasePopupEscape(request) {
+  if (!request || !request.escapeRegistered) return;
+  request.escapeRegistered = false;
+  globalShortcut.unregister('Escape');
+}
+
+function registerPopupEscape(request) {
+  // A pending clipboard popup is inactive, so its local key listener cannot
+  // receive Escape until the clipboard read finishes and the window focuses.
+  try {
+    if (!globalShortcut.isRegistered('Escape')) {
+      request.escapeRegistered = globalShortcut.register('Escape', () => {
+        if (isCurrentPopup(request)) cancelClipboardTranslation();
+      });
+    }
+  } catch { /* Never replace another registration to obtain the cancel key. */ }
 }
 
 function releaseCaptureEscape(operation) {
@@ -552,16 +610,17 @@ function positionPopup(window) {
   window.setPosition(Math.round(x), Math.round(y));
 }
 
-async function beginPopup(operation) {
+async function beginPopup(operation, kind = 'selection') {
   const state = ensurePopup();
   const previous = popupRequest && popupRequest.window === state.window ? popupRequest : null;
   cancelPopupRequest(previous);
   const request = {
     id: ++popupSequence, window: state.window, state, canceled: false, target: settings.target_lang,
-    operation, pending: true
+    operation, kind, pending: true, escapeRegistered: false
   };
   if (operation) operation.request = request;
   popupRequest = request;
+  if (kind === 'clipboard') registerPopupEscape(request);
   request.window.setFocusable(false);
   if (request.window.isVisible()) request.window.hide();
   try {
@@ -585,7 +644,10 @@ async function beginPopup(operation) {
     );
     return isCurrentPopup(request) ? request : null;
   } catch (error) {
-    if (!state.failed && !isCurrentPopup(request)) return null;
+    const current = isCurrentPopup(request);
+    releasePopupEscape(request);
+    if (kind === 'clipboard' && current) closePopup(request.window);
+    if (!state.failed && !current) return null;
     throw error;
   }
 }
@@ -611,6 +673,7 @@ async function finishPopup(request, text, notice) {
   }
   if (!isCurrentPopup(request)) return;
   request.pending = false;
+  releasePopupEscape(request);
   releaseCaptureEscape(request.operation);
   request.window.setFocusable(true);
   request.window.focus();
@@ -625,6 +688,9 @@ async function showPopup(text, notice, operation) {
 
 async function translateSelection() {
   if (captureRunning) return;
+  // Tray and menu actions enter here directly, so release a clipboard popup's
+  // temporary Escape registration before the selection capture claims it.
+  cancelClipboardTranslation();
   captureRunning = true;
   const operation = { canceled: false, sourcePid: null, controller: new AbortController(), escapeRegistered: false };
   activeSelectionOperation = operation;
@@ -688,7 +754,7 @@ async function handleCommand(event, command, args) {
       return saveSettings(args.settings);
     case 'it_set_hotkeys_enabled':
       if (typeof args.enabled !== 'boolean') throw new Error('快捷键状态无效');
-      if (!args.enabled) clipboardTranslationSequence++;
+      if (!args.enabled) cancelClipboardTranslation();
       hotkeysEnabled = args.enabled;
       return null;
     case 'it_list_system_fonts':

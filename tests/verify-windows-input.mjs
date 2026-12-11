@@ -6,12 +6,16 @@ const source = new TextDecoder('utf-8', { fatal: true }).decode(
   await readFile(new URL('../desktop/patch/setup.rs', import.meta.url))).replace(/\r\n/g, '\n');
 assert.match(source, /clipboard_shortcut:\s*String/, 'Clipboard translation has its own persistent shortcut');
 assert.match(source, /DEFAULT_CLIPBOARD_SHORTCUT:\s*&str\s*=\s*"Ctrl\+Alt\+V"/);
+assert.match(source, /minimize_shortcut:\s*String/);
+assert.match(source, /DEFAULT_MINIMIZE_SHORTCUT:\s*&str\s*=\s*"Ctrl\+Alt\+M"/);
 assert.match(source, /fn default_clipboard_shortcut\([\s\S]*?Shortcut::from_str\(candidate\)[\s\S]*?occupied\.iter\(\)\.any/,
   'Legacy settings select a clipboard shortcut distinct from existing bindings');
-assert.match(source, /if !popup_request_is_current\(generation\)\s*\{\s*return;\s*\}\s*if let Some\(window\) = show_app/,
-  'A superseded shortcut cannot later reveal or focus the window');
-assert.match(source, /fn run_clipboard_translate\([\s\S]*?window\.show\(\)[\s\S]*?read_clipboard_content\(\)[\s\S]*?window\.eval\(script\.as_str\(\)\)/,
-  'The explicit shortcut reads image or text, reveals the main window and delivers through the webview');
+assert.match(source, /fn run_clipboard_translate\([\s\S]*?if !popup_request_is_current\(generation\)\s*\{\s*return;\s*\}[\s\S]*?read_clipboard_content\(\)[\s\S]*?if !popup_request_is_current\(generation\)\s*\{\s*return;\s*\}/,
+  'A superseded shortcut cannot read or deliver a stale clipboard result');
+assert.match(source, /fn run_clipboard_translate\([\s\S]*?present_popup\(&app, id, generation, &target[\s\S]*?let text = content[\s\S]*?complete_popup\(&app, id, generation, &text, "", &target\)/,
+  'Clipboard text uses the floating popup pending and completion lifecycle');
+assert.match(source, /if has_image \{[\s\S]*?window\.show\(\)[\s\S]*?deliver_clipboard_translation\(main_app, id, generation, content\)/,
+  'Clipboard image translation retains the existing main-window image pipeline');
 assert.match(source, /RegisterClipboardFormatW\(\[80u16, 78, 71, 0\]\.as_ptr\(\)\)/,
   'Windows reads the registered PNG format before standard bitmap fallback');
 assert.match(source, /\[CF_BITMAP, CF_DIB, CF_DIBV5\]/,
@@ -23,8 +27,20 @@ assert.match(source, /impl Drop for OpenClipboardGuard/,
 assert.match(source, /window\.__itTranslateClipboard/);
 assert.match(source, /clipboard_shortcut\)\s*\{\s*if hotkey\.eq\(event\)\s*\{\s*run_clipboard_translate/,
   'The native clipboard read is reached from the registered shortcut handler');
+assert.match(source, /minimize_shortcut\)\s*\{\s*if hotkey\.eq\(event\)\s*\{[\s\S]*?minimize_main_window\(app\)/,
+  'The minimize shortcut uses the shared minimize action');
+const minimizeStart = source.indexOf('fn minimize_main_window(');
+const minimizeEnd = source.indexOf('\n}\n', minimizeStart);
+assert.ok(minimizeStart >= 0 && minimizeEnd > minimizeStart, 'The minimize action is extractable');
+const minimize = source.slice(minimizeStart, minimizeEnd);
+assert.match(minimize, /next_popup_generation\(\);[\s\S]*?hide_popup\(app\);[\s\S]*?window\.is_visible\(\)[\s\S]*?window\.minimize\(\)/,
+  'Minimizing invalidates pending popup work before hiding the popup and minimizing the visible main window');
+assert.match(source, /"minimize" => \{\s*next_popup_generation\(\);\s*hide_popup\(&app\);\s*window\s*\.minimize\(\)/,
+  'The titlebar minimize action also prevents a late clipboard read from revealing the window again');
 assert.match(source, /let clipboard = settings\.clipboard_shortcut\.trim\(\)/);
 assert.match(source, /clipboard_shortcut: clipboard\.to_string\(\)/);
+assert.match(source, /let minimize = settings\.minimize_shortcut\.trim\(\)/);
+assert.match(source, /minimize_shortcut: minimize\.to_string\(\)/);
 const shortcuts = source.slice(source.indexOf('pub fn set_global_shortcut('));
 assert.match(shortcuts, /ShortcutState::Pressed/, 'Released events must never trigger actions');
 const clipboard = source.slice(source.indexOf('fn read_clipboard_text()'), source.indexOf('pub fn it_write_clipboard_text('));
@@ -62,7 +78,7 @@ for (let retry = 0; retry < 4; retry++) vm.runInContext(selectionEval, context);
 assert.equal(calls, 1, 'Acknowledged retry never re-enters the translation handler');
 assert.equal(context.window.input, 'newer manual edit', 'Acknowledged retry preserves newer manual input');
 
-const clipboardForward = source.slice(source.indexOf('fn read_clipboard_for_translation('),
+const clipboardForward = source.slice(source.indexOf('fn deliver_clipboard_translation('),
   source.indexOf('\n#[tauri::command]\npub fn it_get_settings()'));
 const clipboardPrefix = clipboardForward.match(/script\.extend_from_slice\(\s*b"([\s\S]*?)"\s*\);/);
 const clipboardSuffix = clipboardForward.match(/script\.extend_from_slice\(format!\("([^"]*)"\)\.as_bytes\(\)\);/);

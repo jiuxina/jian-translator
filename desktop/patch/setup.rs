@@ -51,6 +51,7 @@ impl Default for AutostartStatus {
 
 const DEFAULT_SELECTION_SHORTCUT: &str = "Ctrl+Alt+T";
 const DEFAULT_CLIPBOARD_SHORTCUT: &str = "Ctrl+Alt+V";
+const DEFAULT_MINIMIZE_SHORTCUT: &str = "Ctrl+Alt+M";
 const APP_WINDOW_LABEL: &str = "pake";
 const POPUP_LABEL: &str = "pake-popup";
 // 窗口比卡片大一圈，给 CSS 阴影留出渲染空间（否则阴影会被窗口边界裁掉）
@@ -65,6 +66,7 @@ pub struct DesktopSettings {
     pub selection_shortcut: String,
     pub activation_shortcut: String,
     pub clipboard_shortcut: String,
+    pub minimize_shortcut: String,
     pub open_main_window: bool,
     pub target_lang: String,
     pub auto_start: bool,
@@ -80,6 +82,7 @@ impl Default for DesktopSettings {
             selection_shortcut: DEFAULT_SELECTION_SHORTCUT.to_string(),
             activation_shortcut: "Ctrl+Alt+I".to_string(),
             clipboard_shortcut: DEFAULT_CLIPBOARD_SHORTCUT.to_string(),
+            minimize_shortcut: DEFAULT_MINIMIZE_SHORTCUT.to_string(),
             open_main_window: false,
             target_lang: "auto".to_string(),
             auto_start: false,
@@ -138,6 +141,10 @@ fn load_settings(app: &AppHandle, cli_activation: &str) -> DesktopSettings {
     let has_clipboard_shortcut = saved.as_ref()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
         .is_some_and(|value| value.get("clipboard_shortcut").is_some());
+    let has_minimize_shortcut = saved
+        .as_ref()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .is_some_and(|value| value.get("minimize_shortcut").is_some());
     let mut settings = saved
         .and_then(|text| serde_json::from_str::<DesktopSettings>(&text).ok())
         .unwrap_or_default();
@@ -146,6 +153,9 @@ fn load_settings(app: &AppHandle, cli_activation: &str) -> DesktopSettings {
     }
     if settings.activation_shortcut.trim().is_empty() && !cli_activation.is_empty() {
         settings.activation_shortcut = cli_activation.to_string();
+    }
+    if !has_minimize_shortcut || settings.minimize_shortcut.trim().is_empty() {
+        settings.minimize_shortcut = default_minimize_shortcut(&settings);
     }
     if !has_clipboard_shortcut || settings.clipboard_shortcut.trim().is_empty() {
         settings.clipboard_shortcut = default_clipboard_shortcut(&settings);
@@ -157,19 +167,53 @@ fn load_settings(app: &AppHandle, cli_activation: &str) -> DesktopSettings {
 }
 
 fn default_clipboard_shortcut(settings: &DesktopSettings) -> String {
-    let occupied = [&settings.activation_shortcut, &settings.selection_shortcut]
-        .into_iter()
-        .filter_map(|value| Shortcut::from_str(value.trim()).ok())
-        .collect::<Vec<_>>();
-    [DEFAULT_CLIPBOARD_SHORTCUT, "Ctrl+Alt+Shift+V", "Ctrl+Alt+Shift+B"]
-        .into_iter()
-        .find(|candidate| {
-            Shortcut::from_str(candidate)
-                .ok()
-                .is_some_and(|parsed| !occupied.iter().any(|used| used == &parsed))
-        })
-        .unwrap_or(DEFAULT_CLIPBOARD_SHORTCUT)
-        .to_string()
+    let occupied = [
+        &settings.activation_shortcut,
+        &settings.selection_shortcut,
+        &settings.minimize_shortcut,
+    ]
+    .into_iter()
+    .filter_map(|value| Shortcut::from_str(value.trim()).ok())
+    .collect::<Vec<_>>();
+    [
+        DEFAULT_CLIPBOARD_SHORTCUT,
+        "Ctrl+Alt+Shift+V",
+        "Ctrl+Alt+Shift+B",
+        "Ctrl+Alt+Shift+C",
+    ]
+    .into_iter()
+    .find(|candidate| {
+        Shortcut::from_str(candidate)
+            .ok()
+            .is_some_and(|parsed| !occupied.iter().any(|used| used == &parsed))
+    })
+    .unwrap_or(DEFAULT_CLIPBOARD_SHORTCUT)
+    .to_string()
+}
+
+fn default_minimize_shortcut(settings: &DesktopSettings) -> String {
+    let occupied = [
+        &settings.activation_shortcut,
+        &settings.selection_shortcut,
+        &settings.clipboard_shortcut,
+    ]
+    .into_iter()
+    .filter_map(|value| Shortcut::from_str(value.trim()).ok())
+    .collect::<Vec<_>>();
+    [
+        DEFAULT_MINIMIZE_SHORTCUT,
+        "Ctrl+Alt+Shift+M",
+        "Ctrl+Alt+Shift+N",
+        "Ctrl+Alt+Shift+H",
+    ]
+    .into_iter()
+    .find(|candidate| {
+        Shortcut::from_str(candidate)
+            .ok()
+            .is_some_and(|parsed| !occupied.iter().any(|used| used == &parsed))
+    })
+    .unwrap_or(DEFAULT_MINIMIZE_SHORTCUT)
+    .to_string()
 }
 
 fn atomic_replace(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
@@ -284,6 +328,14 @@ fn register_shortcuts(app: &AppHandle, settings: &DesktopSettings) -> Vec<String
             ));
         }
     }
+    if let Some(shortcut) = parse_shortcut(&settings.minimize_shortcut) {
+        if let Err(error) = manager.register(shortcut) {
+            errors.push(format!(
+                "最小化快捷键「{}」注册失败：{error}",
+                settings.minimize_shortcut
+            ));
+        }
+    }
     errors
 }
 
@@ -296,6 +348,9 @@ fn unregister_shortcuts(app: &AppHandle, settings: &DesktopSettings) {
         let _ = manager.unregister(shortcut);
     }
     if let Some(shortcut) = parse_shortcut(&settings.clipboard_shortcut) {
+        let _ = manager.unregister(shortcut);
+    }
+    if let Some(shortcut) = parse_shortcut(&settings.minimize_shortcut) {
         let _ = manager.unregister(shortcut);
     }
 }
@@ -915,9 +970,13 @@ pub fn it_window_action(app: AppHandle, action: String) -> Result<(), String> {
         "drag" => window
             .start_dragging()
             .map_err(|error| format!("无法拖动窗口：{error}")),
-        "minimize" => window
-            .minimize()
-            .map_err(|error| format!("无法最小化：{error}")),
+        "minimize" => {
+            next_popup_generation();
+            hide_popup(&app);
+            window
+                .minimize()
+                .map_err(|error| format!("无法最小化：{error}"))
+        }
         "maximize" => if window.is_maximized().unwrap_or(false) {
             window.unmaximize()
         } else {
@@ -2434,6 +2493,18 @@ fn hide_popup(app: &AppHandle) {
     }
 }
 
+fn minimize_main_window(app: &AppHandle) {
+    // A clipboard read or image handoff must not reopen the app after the
+    // user's explicit minimize action.
+    next_popup_generation();
+    hide_popup(app);
+    if let Some(window) = app.get_webview_window(APP_WINDOW_LABEL) {
+        if window.is_visible().unwrap_or(false) {
+            let _ = window.minimize();
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn popup_is_foreground(app: &AppHandle) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
@@ -2566,34 +2637,104 @@ fn run_clipboard_translate(app: AppHandle, startup_revealed: Arc<AtomicBool>) {
     cancel_startup_reveal(&startup_revealed);
     let generation = next_popup_generation();
     let id = POPUP_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-    hide_popup(&app);
-    let show_app = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if !popup_request_is_current(generation) {
-            return;
-        }
-        if let Some(window) = show_app.get_webview_window(APP_WINDOW_LABEL) {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
-            let _ = window.eval(&format!(
-                "(function(id){{ if(typeof window.__itBeginClipboardTranslation==='function') \
-                 window.__itBeginClipboardTranslation(id); else window.__itPendingClipboardStart=id; }})({id})"
-            ));
-            read_clipboard_for_translation(show_app, id, generation);
-        }
+    // Record the main editor's revision before reading. Image fallback uses
+    // this baseline without showing, focusing or editing the main window.
+    if let Some(window) = app.get_webview_window(APP_WINDOW_LABEL) {
+        let _ = window.eval(&format!(
+            "(function(id){{ if(typeof window.__itBeginClipboardTranslation==='function') \
+             window.__itBeginClipboardTranslation(id); else window.__itPendingClipboardStart=id; }})({id})"
+        ));
+    }
+    let target = current_settings().target_lang;
+    let callback_app = app.clone();
+    let callback_target = target.clone();
+    present_popup(&app, id, generation, &target, move || {
+        let app = callback_app.clone();
+        let target = callback_target.clone();
+        std::thread::spawn(move || {
+            if !popup_request_is_current(generation) {
+                return;
+            }
+            let content = CLIPBOARD_TRANSACTION
+                .lock()
+                .map_err(|_| "剪贴板读取暂时不可用，请重试".to_string())
+                .and_then(|_transaction| read_clipboard_content());
+            if !popup_request_is_current(generation) {
+                return;
+            }
+            match content {
+                Ok(content) => {
+                    let has_image = content
+                        .get("image")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|image| !image.is_empty());
+                    if has_image {
+                        // Preserve the existing main-window image translation flow.
+                        let main_app = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            if !popup_request_is_current(generation) {
+                                return;
+                            }
+                            // Claim this handoff before hiding. A canceled image
+                            // request must not displace a newer shortcut request.
+                            let next_generation = generation + 1;
+                            if POPUP_GENERATION
+                                .compare_exchange(
+                                    generation,
+                                    next_generation,
+                                    Ordering::AcqRel,
+                                    Ordering::Acquire,
+                                )
+                                .is_err()
+                            {
+                                return;
+                            }
+                            let generation = next_generation;
+                            hide_popup(&main_app);
+                            if let Some(window) = main_app.get_webview_window(APP_WINDOW_LABEL) {
+                                let _ = window.unminimize();
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                                let _ = window.eval(&format!(
+                                    "(function(id){{ if(typeof window.__itBeginClipboardTranslation==='function') \
+                                     window.__itBeginClipboardTranslation(id); else window.__itPendingClipboardStart=id; }})({id})"
+                                ));
+                                deliver_clipboard_translation(main_app, id, generation, content);
+                            }
+                        });
+                        return;
+                    }
+
+                    let text = content
+                        .get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    if text.trim().is_empty() {
+                        complete_popup(
+                            &app,
+                            id,
+                            generation,
+                            "",
+                            "剪贴板中没有可翻译的文字，请先复制文字后重试。",
+                            &target,
+                        );
+                    } else {
+                        complete_popup(&app, id, generation, &text, "", &target);
+                    }
+                }
+                Err(error) => complete_popup(&app, id, generation, "", &error, &target),
+            }
+        });
     });
 }
-
-fn read_clipboard_for_translation(app: AppHandle, id: u64, generation: u64) {
+fn deliver_clipboard_translation(
+    app: AppHandle,
+    id: u64,
+    generation: u64,
+    content: serde_json::Value,
+) {
     std::thread::spawn(move || {
-        if !popup_request_is_current(generation) {
-            return;
-        }
-        let content = CLIPBOARD_TRANSACTION.lock()
-            .map_err(|_| "剪贴板读取暂时不可用，请重试".to_string())
-            .and_then(|_transaction| read_clipboard_content())
-            .unwrap_or_else(|error| serde_json::json!({ "error": error }));
         if !popup_request_is_current(generation) {
             return;
         }
@@ -2703,6 +2844,7 @@ pub fn it_save_settings(app: AppHandle, settings: DesktopSettings) -> Result<Vec
     let activation = settings.activation_shortcut.trim();
     let selection = settings.selection_shortcut.trim();
     let clipboard = settings.clipboard_shortcut.trim();
+    let minimize = settings.minimize_shortcut.trim();
     if !activation.is_empty() && parse_shortcut(activation).is_none() {
         return Err(format!("无法识别快捷键「{activation}」"));
     }
@@ -2712,7 +2854,10 @@ pub fn it_save_settings(app: AppHandle, settings: DesktopSettings) -> Result<Vec
     if clipboard.is_empty() || parse_shortcut(clipboard).is_none() {
         return Err(format!("无法识别快捷键「{clipboard}」"));
     }
-    let shortcuts = [activation, selection, clipboard]
+    if minimize.is_empty() || parse_shortcut(minimize).is_none() {
+        return Err(format!("无法识别快捷键「{minimize}」"));
+    }
+    let shortcuts = [activation, selection, clipboard, minimize]
         .into_iter()
         .filter(|shortcut| !shortcut.is_empty())
         .filter_map(|shortcut| Shortcut::from_str(shortcut).ok())
@@ -2727,6 +2872,7 @@ pub fn it_save_settings(app: AppHandle, settings: DesktopSettings) -> Result<Vec
         activation_shortcut: activation.to_string(),
         selection_shortcut: selection.to_string(),
         clipboard_shortcut: clipboard.to_string(),
+        minimize_shortcut: minimize.to_string(),
         open_main_window: settings.open_main_window,
         target_lang: if settings.target_lang.is_empty() {
             "auto".to_string()
@@ -2742,7 +2888,8 @@ pub fn it_save_settings(app: AppHandle, settings: DesktopSettings) -> Result<Vec
 
     let hotkeys_changed = next.activation_shortcut != previous.activation_shortcut
         || next.selection_shortcut != previous.selection_shortcut
-        || next.clipboard_shortcut != previous.clipboard_shortcut;
+        || next.clipboard_shortcut != previous.clipboard_shortcut
+        || next.minimize_shortcut != previous.minimize_shortcut;
     if hotkeys_changed {
         unregister_shortcuts(&app, &previous);
         let errors = register_shortcuts(&app, &next);
@@ -2941,6 +3088,7 @@ pub fn set_global_shortcut(
         // 其它 Pake 应用保持原行为：只注册 CLI 传入的显示快捷键
         settings.selection_shortcut.clear();
         settings.clipboard_shortcut.clear();
+        settings.minimize_shortcut.clear();
         settings.activation_shortcut = shortcut;
     }
     store_settings(settings.clone());
@@ -2948,6 +3096,7 @@ pub fn set_global_shortcut(
     if settings.activation_shortcut.trim().is_empty()
         && settings.selection_shortcut.trim().is_empty()
         && settings.clipboard_shortcut.trim().is_empty()
+        && settings.minimize_shortcut.trim().is_empty()
     {
         return Ok(());
     }
@@ -2988,6 +3137,13 @@ pub fn set_global_shortcut(
                         if hotkey.eq(event) {
                             cancel_startup_reveal(&startup_revealed);
                             toggle_all_app_windows(app, _init_fullscreen);
+                            return;
+                        }
+                    }
+                    if let Some(hotkey) = parse_shortcut(&settings.minimize_shortcut) {
+                        if hotkey.eq(event) {
+                            cancel_startup_reveal(&startup_revealed);
+                            minimize_main_window(app);
                             return;
                         }
                     }

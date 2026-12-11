@@ -16,6 +16,16 @@ assert.ok(start > 0 && end > start, 'The real popup lifecycle is extractable');
 assert.match(source, /createMenuAndTray\(\);\s+prewarmPopup\(\);/,
   'Startup prepares the hidden local document');
 const lifecycle = source.slice(start, end);
+const cancelClipboardStart = source.indexOf('\nfunction cancelClipboardTranslation(') + 1;
+const translateClipboardStart = source.indexOf('\nasync function translateClipboard(', cancelClipboardStart);
+assert.ok(cancelClipboardStart > 0 && translateClipboardStart > cancelClipboardStart,
+  'Clipboard cancellation is independently extractable');
+const clipboardCancellation = source.slice(cancelClipboardStart, translateClipboardStart);
+const popupEscapeStart = source.indexOf('\nfunction releasePopupEscape(') + 1;
+const captureEscapeStart = source.indexOf('\nfunction releaseCaptureEscape(', popupEscapeStart);
+assert.ok(popupEscapeStart > 0 && captureEscapeStart > popupEscapeStart,
+  'Clipboard Escape lifecycle is independently extractable');
+const popupEscapeHelpers = source.slice(popupEscapeStart, captureEscapeStart);
 const report = { checks: [], source: 'app/macos/main.cjs', synthetic: true };
 
 function check(name, condition) {
@@ -141,10 +151,15 @@ function fixture() {
   vm.runInContext(`
     let popupWindow = null, popupState = null, popupRequest = null;
     let popupSequence = 0, captureRunning = false, quitting = false, activeSelectionOperation = null;
+    let clipboardTranslationSequence = 0;
     const settings = { preferences: {}, target_lang: 'auto', open_main_window: false };
+    ${clipboardCancellation}
     ${lifecycle}
-    globalThis.api = { prewarmPopup, translateSelection,
+    ${popupEscapeHelpers}
+    globalThis.api = { prewarmPopup, translateSelection, closePopup,
+      beginClipboardPopup: () => beginPopup(null, 'clipboard'),
       window: () => popupWindow, state: () => popupState,
+      clipboardSequence: () => clipboardTranslationSequence,
       setMain: value => { settings.open_main_window = value; },
       setQuitting: () => { quitting = true; },
       isCapturing: () => captureRunning };
@@ -395,6 +410,34 @@ async function readyWarmWindow(test) {
   await operation;
   check('Capture never replaces or unregisters an Escape shortcut it does not own',
     test.shortcuts.get('Escape') === existingEscape);
+}
+
+{
+  const test = fixture();
+  const window = await readyWarmWindow(test);
+  const request = await test.beginClipboardPopup();
+  check('A pending clipboard popup registers Escape while remaining non-focusable',
+    request.kind === 'clipboard' && request.pending && window.visible && !window.focusable &&
+    test.shortcuts.has('Escape') && request.escapeRegistered);
+  const sequence = test.clipboardSequence();
+  test.shortcuts.get('Escape')();
+  check('Escape cancels a pending clipboard popup and releases its temporary shortcut',
+    window.destroyed && !test.shortcuts.has('Escape') && !request.escapeRegistered &&
+    request.canceled && test.clipboardSequence() === sequence + 1 && !window.focused);
+}
+
+{
+  const test = fixture();
+  await readyWarmWindow(test);
+  const existingEscape = () => {};
+  test.shortcuts.set('Escape', existingEscape);
+  const request = await test.beginClipboardPopup();
+  check('Clipboard waiting never replaces another Escape registration',
+    test.shortcuts.get('Escape') === existingEscape && !request.escapeRegistered);
+  test.shortcuts.get('Escape')();
+  test.closePopup(request.window);
+  check('Closing the popup preserves an Escape registration owned elsewhere',
+    test.shortcuts.get('Escape') === existingEscape && request.canceled);
 }
 
 const captureStart = source.indexOf('async function captureSelection(');

@@ -46,6 +46,10 @@ assert.ok(reader.indexOf('read_open_clipboard_png') < reader.indexOf('read_open_
 assert.ok(reader.indexOf('read_open_clipboard_bitmap') < reader.indexOf('read_open_clipboard_text'),
   'Image content is preferred over clipboard text');
 assert.match(source, /impl Drop for OpenClipboardGuard/);
-assert.match(source, /read_clipboard_for_translation\(show_app, id, generation\)/,
-  'Reading starts after the WebView receives the begin marker');
+const clipboardFlow = source.slice(source.indexOf('fn run_clipboard_translate('),
+  source.indexOf('\nfn deliver_clipboard_translation('));
+assert.ok(clipboardFlow.indexOf('__itBeginClipboardTranslation') < clipboardFlow.indexOf('read_clipboard_content()'),
+  'Reading starts after the WebView receives the editor-revision begin marker');
+assert.match(clipboardFlow, /deliver_clipboard_translation\(main_app, id, generation, content\)/,
+  'The image fallback forwards the same clipboard snapshot without rereading');
 console.log('Windows clipboard image source contracts passed; native API behavior still needs a Windows build.');

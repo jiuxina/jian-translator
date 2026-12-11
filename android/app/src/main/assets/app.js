@@ -3390,6 +3390,7 @@
     selection_shortcut: Bridge.isMac ? 'Cmd+Alt+T' : 'Ctrl+Alt+T',
     activation_shortcut: Bridge.isMac ? 'Cmd+Alt+I' : 'Ctrl+Alt+I',
     clipboard_shortcut: Bridge.isMac ? 'Cmd+Alt+V' : 'Ctrl+Alt+V',
+    minimize_shortcut: Bridge.isMac ? 'Cmd+Alt+M' : 'Ctrl+Alt+M',
     open_main_window: false, target_lang: 'auto', auto_start: false, start_to_tray: false,
     preferences: copyObject(DEFAULT_PREFERENCES)
   };
@@ -3413,7 +3414,7 @@
   function settingsFromSaved(saved, localPreferences) {
     var result = copyObject(DEFAULT_SETTINGS);
     if (saved && typeof saved === 'object') {
-      ['selection_shortcut', 'activation_shortcut', 'clipboard_shortcut', 'open_main_window', 'target_lang',
+      ['selection_shortcut', 'activation_shortcut', 'clipboard_shortcut', 'minimize_shortcut', 'open_main_window', 'target_lang',
         'auto_start', 'start_to_tray'].forEach(function (key) {
         if (saved[key] !== undefined) result[key] = saved[key];
       });
@@ -3618,6 +3619,7 @@
               <h2>电脑功能</h2>
               <label class="it-set-row"><span>划词翻译快捷键</span><input type="text" id="it-set-selection" readonly placeholder="点击后按组合键"></label>
               <label class="it-set-row"><span>显示 / 隐藏窗口</span><input type="text" id="it-set-activation" readonly placeholder="点击后按组合键"></label>
+              <label class="it-set-row"><span>最小化窗口</span><input type="text" id="it-set-minimize" readonly placeholder="点击后按组合键"></label>
               <label class="it-set-row"><span>剪贴板翻译快捷键</span><input type="text" id="it-set-clipboard" readonly placeholder="点击后按组合键"></label>
               <label class="it-set-row"><span>划词结果显示</span><select id="it-set-mode"><option value="popup">鼠标旁悬浮窗</option><option value="main">打开主窗口</option></select></label>
               <label class="it-set-row"><span>悬浮窗目标语言</span><select id="it-set-lang"><option value="auto">自动判断</option><option value="zh">中文</option><option value="en">英文</option></select></label>
@@ -4455,6 +4457,7 @@
       modal.querySelectorAll('[data-pref-output]').forEach(updatePreferenceOutput);
       $('it-set-selection').value = settingsState.selection_shortcut || '';
       $('it-set-activation').value = settingsState.activation_shortcut || '未设置';
+      $('it-set-minimize').value = settingsState.minimize_shortcut || '';
       $('it-set-clipboard').value = settingsState.clipboard_shortcut || '';
       $('it-set-mode').value = settingsState.open_main_window ? 'main' : 'popup';
       $('it-set-lang').value = settingsState.target_lang || 'auto';
@@ -4855,6 +4858,7 @@
     }, { passive: true, capture: true });
     on($('it-set-selection'), 'click', function () { startRecord(this, 'selection_shortcut'); });
     on($('it-set-activation'), 'click', function () { startRecord(this, 'activation_shortcut'); });
+    on($('it-set-minimize'), 'click', function () { startRecord(this, 'minimize_shortcut'); });
     on($('it-set-clipboard'), 'click', function () { startRecord(this, 'clipboard_shortcut'); });
     on($('it-set-mode'), 'change', function () {
       settingsState.open_main_window = this.value === 'main'; queueSettingsPersistence(true);

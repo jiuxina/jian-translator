@@ -10,6 +10,7 @@ const shellRoot = path.resolve('app/macos');
 assert.equal(core.defaultSettings().selection_shortcut, 'Cmd+Alt+T');
 assert.equal(core.defaultSettings().activation_shortcut, 'Cmd+Alt+I');
 assert.equal(core.defaultSettings().clipboard_shortcut, 'Cmd+Alt+V');
+assert.equal(core.defaultSettings().minimize_shortcut, 'Cmd+Alt+M');
 assert.equal(core.canonicalShortcut('Command+Option+K'), 'Cmd+Alt+K');
 assert.deepEqual(core.normalizeSettings({}), core.defaultSettings());
 assert.equal(core.normalizeSettings({ selection_shortcut: 'Cmd+Alt+V' }).clipboard_shortcut,
@@ -22,6 +23,12 @@ assert.throws(() => core.normalizeSettings({
 assert.throws(() => core.normalizeSettings({
   selection_shortcut: 'Cmd+Alt+V', clipboard_shortcut: 'cmd+alt+v'
 }), /不能重复/);
+assert.throws(() => core.normalizeSettings({ clipboard_shortcut: 'Cmd+Alt+V',
+  minimize_shortcut: 'cmd+alt+v' }), /不能重复/);
+assert.equal(core.normalizeSettings({ selection_shortcut: 'Cmd+Alt+M' }).minimize_shortcut,
+  'Cmd+Ctrl+Alt+M', 'Legacy shortcut settings migrate to a non-conflicting minimize key');
+assert.equal(core.normalizeSettings({ clipboard_shortcut: 'Cmd+Alt+M' }).minimize_shortcut,
+  'Cmd+Ctrl+Alt+M', 'Legacy settings avoid the clipboard shortcut when choosing a minimize key');
 const input = { preferences: { version: 3, updates: { autoCheck: false } } };
 const normalized = core.normalizeSettings(input);
 input.preferences.updates.autoCheck = true;
@@ -72,6 +79,11 @@ const hotkeyStart = mainSource.indexOf('function shortcutHandlers(');
 const hotkeyEnd = mainSource.indexOf('\nfunction registerShortcuts(', hotkeyStart);
 assert.ok(hotkeyStart >= 0 && hotkeyEnd > hotkeyStart, 'Clipboard shortcut logic is independently testable');
 function clipboardFixture() {
+  const popupFinishes = [];
+  const popupRequests = [];
+  const main = { visible: false, minimized: false, minimizeCalls: 0,
+    isDestroyed: () => false, isVisible() { return this.visible; }, isFocused: () => false,
+    isMinimized() { return this.minimized; }, minimize() { this.minimized = true; this.minimizeCalls++; } };
   const context = vm.createContext({
     canonicalShortcut: core.canonicalShortcut,
     clipboard: {
@@ -82,22 +94,38 @@ function clipboardFixture() {
       readText: async () => { context.textReads++; return 'synthetic clipboard'; }
     },
     hotkeysEnabled: true,
-    mainWindow: null,
+    mainWindow: main,
     showMain: () => { context.shown++; },
     notifyAction: action => context.actions.push(action),
+    beginPopup: async (_operation, kind) => {
+      const request = { window: { id: popupRequests.length + 1 }, kind };
+      popupRequests.push(request);
+      context.currentPopup = request;
+      context.popupRequest = request;
+      return request;
+    },
+    isCurrentPopup: request => context.currentPopup === request,
+    finishPopup: async (request, text, notice) => popupFinishes.push({ request, text, notice }),
+    closePopup: () => { context.popupClosed++; context.currentPopup = null; context.popupRequest = null; },
+    dialog: { showErrorBox: (...args) => context.errors.push(args) },
     translateSelection() {},
     cancelSelectionCapture() {}, activeSelectionOperation: null, popupWindow: null,
+    popupRequest: null,
     clipboardTranslationSequence: 0,
-    reads: 0, textReads: 0, shown: 0, actions: [],
+    reads: 0, textReads: 0, shown: 0, actions: [], errors: [], popupClosed: 0,
+    popupRequests, popupFinishes,
     Buffer, JSON, globalShortcut: { register() {}, unregister() {} }
   });
   vm.runInContext(`${mainSource.slice(hotkeyStart, hotkeyEnd)}\nglobalThis.handlers = shortcutHandlers({
-    activation_shortcut: 'Cmd+Alt+I', selection_shortcut: 'Cmd+Alt+T', clipboard_shortcut: 'Cmd+Alt+V'
+    activation_shortcut: 'Cmd+Alt+I', selection_shortcut: 'Cmd+Alt+T', clipboard_shortcut: 'Cmd+Alt+V',
+    minimize_shortcut: 'Cmd+Alt+M'
   });`, context);
   return {
     context,
     trigger: key => context.handlers.find(([accelerator]) => accelerator === key)[1](),
-    actions: () => JSON.parse(JSON.stringify(context.actions.filter(action => action.type !== 'clipboard-translation-start')))
+    actions: () => JSON.parse(JSON.stringify(context.actions)),
+    popupResults: () => JSON.parse(JSON.stringify(context.popupFinishes.map(({ request, text, notice }) =>
+      ({ requestId: request.window.id, text, notice }))))
   };
 }
 function deferred() {
@@ -107,13 +135,28 @@ function deferred() {
 }
 {
   const test = clipboardFixture();
+  const main = test.context.mainWindow;
+  test.trigger('Cmd+Alt+M');
+  assert.equal(main.minimizeCalls, 0, 'A hidden main window stays hidden when minimizing');
+  main.visible = true;
+  test.trigger('Cmd+Alt+M');
+  assert.equal(main.minimizeCalls, 1, 'The minimize shortcut minimizes a visible main window');
+  test.trigger('Cmd+Alt+M');
+  assert.equal(main.minimizeCalls, 1, 'Repeated minimize shortcuts leave an already minimized window alone');
+  main.minimized = false;
+  test.context.hotkeysEnabled = false;
+  test.trigger('Cmd+Alt+M');
+  assert.equal(main.minimizeCalls, 1, 'Shortcut recording suppresses the minimize hotkey');
+  assert.equal(test.context.reads, 0, 'Minimizing never reads the clipboard');
+}
+{
+  const test = clipboardFixture();
   assert.equal(test.context.reads, 0, 'Registering shortcuts never reads the clipboard');
   await test.trigger('Cmd+Alt+V');
   assert.equal(test.context.reads, 1, 'The shortcut reads a clipboard snapshot only when invoked');
-  assert.equal(test.context.shown, 1, 'The clipboard shortcut immediately shows the main window');
-  assert.deepEqual(test.actions(), [{
-    type: 'translate-clipboard', text: 'synthetic clipboard', image: '', id: 1
-  }]);
+  assert.equal(test.context.shown, 0, 'Text clipboard translation does not reveal the main window');
+  assert.deepEqual(test.popupResults(), [{ requestId: 1, text: 'synthetic clipboard', notice: '' }],
+    'Text from the clipboard is translated in the floating popup');
   test.context.hotkeysEnabled = false;
   await test.trigger('Cmd+Alt+V');
   assert.equal(test.context.reads, 1, 'Disabled hotkeys never read clipboard contents');
@@ -128,8 +171,13 @@ function deferred() {
     }
   }];
   await test.trigger('Cmd+Alt+V');
-  assert.deepEqual(test.actions(), [{ type: 'translate-clipboard', text: '',
-    image: `data:image/png;base64,${Buffer.from('synthetic png').toString('base64')}`, id: 1 }]);
+  assert.deepEqual(test.actions(), [
+    { type: 'clipboard-translation-start', id: 1 },
+    { type: 'translate-clipboard', text: '',
+      image: `data:image/png;base64,${Buffer.from('synthetic png').toString('base64')}`, id: 1 }
+  ]);
+  assert.equal(test.context.shown, 1, 'Image clipboard translation retains the main-window image workflow');
+  assert.equal(test.context.popupClosed, 1, 'An image clipboard request closes its temporary popup');
   assert.equal(test.context.textReads, 0, 'Image translation never reads unrelated clipboard text');
 }
 {
@@ -138,29 +186,33 @@ function deferred() {
     types: ['text/plain'], getType: async () => new Blob(['snapshot text'], { type: 'text/plain' })
   }];
   await test.trigger('Cmd+Alt+V');
-  assert.equal(test.actions()[0].text, 'snapshot text');
+  assert.equal(test.popupResults()[0].text, 'snapshot text');
+  assert.equal(test.context.shown, 0);
   assert.equal(test.context.textReads, 0, 'Plain text uses the same clipboard snapshot');
 }
 {
   const test = clipboardFixture();
   test.context.clipboard.read = async () => [];
   await test.trigger('Cmd+Alt+V');
-  assert.deepEqual(test.actions(), [{ type: 'translate-clipboard', text: '', image: '', id: 1 }],
-    'An empty clipboard is delivered as empty content for the existing UI notice');
+  assert.deepEqual(test.popupResults(), [{ requestId: 1, text: '', notice: '剪贴板是空的' }],
+    'An empty clipboard displays a notice in the floating popup');
 }
 {
   const test = clipboardFixture();
   const oldRead = deferred();
-  test.context.clipboard.read = () => oldRead.promise;
+  const started = deferred();
+  test.context.clipboard.read = () => { started.resolve(); return oldRead.promise; };
   const older = test.trigger('Cmd+Alt+V');
-  assert.equal(test.context.actions[0].type, 'clipboard-translation-start',
-    'The frontend observes the request before asynchronous clipboard access finishes');
+  await started.promise;
+  assert.equal(test.context.popupRequests.length, 1,
+    'The floating popup begins before asynchronous clipboard access finishes');
   test.context.clipboard.read = async () => [];
   await test.trigger('Cmd+Alt+V');
   oldRead.resolve([]);
   await older;
-  assert.deepEqual(test.actions().map(action => action.id), [2], 'A newer clipboard shortcut discards the previous read');
-  assert.equal(test.context.shown, 2, 'Late clipboard completion never reveals the window again');
+  assert.deepEqual(test.popupResults(), [{ requestId: 2, text: '', notice: '剪贴板是空的' }],
+    'A newer clipboard shortcut discards the previous read');
+  assert.equal(test.context.shown, 0, 'Late clipboard completion never reveals the window again');
 }
 {
   const test = clipboardFixture();
@@ -174,31 +226,77 @@ function deferred() {
   await test.trigger('Cmd+Alt+I');
   oldBytes.resolve(Buffer.from('stale image'));
   await older;
-  assert.equal(test.actions().length, 0, 'Another desktop shortcut discards delayed image decoding');
+  assert.equal(test.actions().filter(action => action.type === 'translate-clipboard').length, 0,
+    'Another desktop shortcut discards delayed image decoding');
+}
+for (const mainVisible of [true, false]) {
+  const test = clipboardFixture();
+  test.context.mainWindow.visible = mainVisible;
+  const oldBytes = deferred();
+  const started = deferred();
+  test.context.clipboard.read = async () => [{ types: ['image/png'], getType: async () => ({
+    size: 10, arrayBuffer() { started.resolve(); return oldBytes.promise; }
+  }) }];
+  const older = test.trigger('Cmd+Alt+V');
+  await started.promise;
+  assert.deepEqual(test.actions(), [{ type: 'clipboard-translation-start', id: 1 }],
+    'The editor revision is captured before an asynchronous clipboard image read');
+  await test.trigger('Cmd+Alt+M');
+  oldBytes.resolve(Buffer.from('stale image'));
+  await older;
+  assert.equal(test.context.shown, 0, 'A delayed image read cannot reveal the main window after minimize');
+  assert.equal(test.actions().filter(action => action.type === 'translate-clipboard').length, 0,
+    'A delayed image read cannot translate after minimize');
+  assert.equal(test.popupResults().length, 0, 'A delayed image read cannot populate its dismissed popup');
+  assert.equal(test.context.popupClosed, 1, 'Minimize cancels the pending clipboard popup');
+  assert.equal(test.context.mainWindow.minimizeCalls, mainVisible ? 1 : 0,
+    'Minimize cancels a pending popup even while the main window is hidden');
 }
 {
   const test = clipboardFixture();
   const oldRead = deferred();
-  test.context.clipboard.read = () => oldRead.promise;
+  const started = deferred();
+  test.context.clipboard.read = () => { started.resolve(); return oldRead.promise; };
   const pending = test.trigger('Cmd+Alt+V');
+  await started.promise;
   test.context.hotkeysEnabled = false;
   oldRead.resolve([]);
   await pending;
-  assert.equal(test.actions().length, 0, 'Disabling hotkeys also suppresses an already pending read');
+  assert.equal(test.actions().filter(action => action.type === 'translate-clipboard').length, 0,
+    'Disabling hotkeys also suppresses an already pending read');
+  assert.equal(test.popupResults().length, 0, 'Disabling hotkeys suppresses pending popup text too');
 }
 {
   const test = clipboardFixture();
   test.context.clipboard.read = async () => { throw new Error('synthetic read failure'); };
   await test.trigger('Cmd+Alt+V');
-  assert.deepEqual(test.actions(), [{ type: 'translate-clipboard', error: '读取剪贴板失败', id: 1 }]);
+  assert.deepEqual(test.popupResults(), [{ requestId: 1, text: '', notice: '读取剪贴板失败' }]);
   const delayedFailure = deferred();
-  test.context.clipboard.read = () => delayedFailure.promise;
+  const started = deferred();
+  test.context.clipboard.read = () => { started.resolve(); return delayedFailure.promise; };
   const older = test.trigger('Cmd+Alt+V');
+  await started.promise;
   test.context.clipboard.read = async () => [];
   await test.trigger('Cmd+Alt+V');
   delayedFailure.reject(new Error('stale failure'));
   await older;
-  assert.deepEqual(test.actions().map(action => action.id), [1, 3], 'A stale read failure never reports against the latest request');
+  assert.deepEqual(test.popupResults(), [
+    { requestId: 1, text: '', notice: '读取剪贴板失败' },
+    { requestId: 3, text: '', notice: '剪贴板是空的' }
+  ], 'A stale read failure never reports against the latest request');
+}
+{
+  const test = clipboardFixture();
+  const pendingRead = deferred();
+  const started = deferred();
+  test.context.clipboard.read = () => { started.resolve(); return pendingRead.promise; };
+  const pending = test.trigger('Cmd+Alt+V');
+  await started.promise;
+  test.context.currentPopup = null;
+  pendingRead.resolve([]);
+  await pending;
+  assert.equal(test.popupResults().length, 0, 'Dismissing a pending popup prevents a late clipboard result');
+  assert.equal(test.context.shown, 0, 'Dismissing a pending popup cannot later reveal the main window');
 }
 {
   const test = clipboardFixture();
@@ -206,6 +304,7 @@ function deferred() {
     size: 32 * 1024 * 1024 + 1, arrayBuffer() { throw new Error('must reject before materializing an oversized image'); }
   }) }];
   await test.trigger('Cmd+Alt+V');
-  assert.equal(test.actions()[0].error, '读取剪贴板失败', 'Oversized clipboard images produce a visible failure');
+  assert.equal(test.popupResults()[0].notice, '读取剪贴板失败',
+    'Oversized clipboard images produce a visible popup failure');
 }
 console.log('macOS native IPC boundaries, resource paths, settings and shared popup passed.');
